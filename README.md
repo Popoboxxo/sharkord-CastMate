@@ -38,7 +38,7 @@ Sharkord plugin enabling authorized users to stream screen & audio via OBS (RTMP
 
 ## Credits
 
-Inspired by and based on infrastructure work by **Florian Schumann** (florian.schumann@mailbox.org).
+Inspired by and based on infrastructure work by **[@flowftw](https://github.com/flowftw)**.
 
 ## License
 
