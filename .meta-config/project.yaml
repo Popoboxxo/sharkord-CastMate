@@ -23,6 +23,9 @@ dod-preset: full
 platforms:
   - sharkord
 
+# Kommunikationsstil aller Agenten: 'full' (Default), 'short', 'childish', 'caveman', "asozial"
+speech-mode: asozial
+
 # Agenten-Whitelist — alle Rollen inkl. docker + tester für Sharkord
 roles:
   - orchestrator
