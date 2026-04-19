@@ -46,8 +46,8 @@
 | CMATE-013 | Das Plugin erkennt automatisch, wenn ein aktiver Stream auf einem registrierten Pfad endet, und löst intern ein Stream-Stop-Event aus. | Must | OFFEN |
 | CMATE-014 | Ein autorisierter Zuschauer kann einen aktiven Stream per WebRTC/WHEP im Browser konsumieren, ohne ein zusätzliches Plugin oder eine Desktop-Anwendung zu installieren. | Must | OFFEN |
 | CMATE-015 | Gleichzeitig können maximal 6 Streams pro Voice-Channel aktiv sein. Dieser Grenzwert ist über eine Konfigurationsoption anpassbar. | Should | OFFEN |
-| CMATE-016 | [OPEN] Verhalten wenn ein User versucht zu publishen, aber kein Voice-Channel aktiv ist: Wird der Publish-Versuch abgewiesen, toleriert oder still ignoriert? | [OPEN] | [OPEN] |
-| CMATE-017 | [OPEN] Dürfen Zuschauer Streams konsumieren ohne selbst im Voice-Channel zu sein? | [OPEN] | [OPEN] |
+| CMATE-016 | Wenn das Plugin aktiv ist, aber kein Voice-Channel geöffnet ist (MediaMTX läuft nicht), und ein User versucht, auf seinen Pfad zu publishen, benachrichtigt das Plugin den User per Channel-Nachricht oder DM mit einem verständlichen Hinweis, dass kein aktiver Voice-Channel vorliegt. Ist das Plugin nicht geladen, schlägt der Publish-Versuch ohne Plugin-Feedback fehl (OBS-Fehlermeldung genügt). | Must | OFFEN |
+| CMATE-017 | Ein Stream-Link ist nur aufrufbar und lieferbar, wenn ein Voice-Channel aktiv ist und MediaMTX läuft — ohne aktiven Voice-Channel schlägt der Verbindungsaufbau zum Stream ab. | Must | OFFEN |
 
 ---
 
@@ -91,4 +91,4 @@
 
 ---
 
-*Letzte Aktualisierung: 2026-04-19 — requirements-Agent*
+*Letzte Aktualisierung: 2026-04-19 — requirements-Agent (CMATE-016, CMATE-017: offene Designfragen aufgelöst)*
