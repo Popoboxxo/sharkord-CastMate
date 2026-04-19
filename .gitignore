@@ -5,6 +5,9 @@ sharkord-CastMate.code-workspace
 .continue/
 CLAUDE.personal.md
 
+# Python venv
+.venv/
+
 # Build output
 dist/
 
