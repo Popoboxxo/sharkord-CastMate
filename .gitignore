@@ -1,0 +1,27 @@
+sharkord-CastMate.code-workspace
+
+# AI Provider config dirs (personal/local, never commit)
+.gemini/
+.continue/
+CLAUDE.personal.md
+
+# Build output
+dist/
+
+# Secrets & credentials
+*.env
+.env.*
+docker/mediamtx.yaml
+docker/turnserver.conf
+
+# Logs
+sync.log
+*.log
+
+# --- agent-meta managed (do not edit) ---
+.claude/agent-memory-local/
+.claude/pending-tasks.md
+.claude/settings.local.json
+CLAUDE.personal.md
+sync.log
+# --- end agent-meta managed ---

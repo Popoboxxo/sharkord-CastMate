@@ -1,0 +1,190 @@
+# .meta-config/project.yaml — Projekt-Konfiguration für agent-meta
+#
+# Diese Datei gehört dem Projekt (nicht dem agent-meta-Submodul).
+# Sie steuert welche Agenten generiert werden und mit welchem Kontext.
+#
+# Sync ausführen:
+#   py .agent-meta/scripts/sync.py --config .meta-config/project.yaml
+#   py .agent-meta/scripts/sync.py --config .meta-config/project.yaml --init   (erstmalig)
+
+# Welche Version von agent-meta wird eingesetzt?
+agent-meta-version: 0.28.1
+
+# AI-Provider: alle aktiv
+ai-providers:
+  - Claude
+  - Gemini
+  - Continue
+
+# Qualitätsprofil: "full" (Default), "standard", "rapid-prototyping"
+dod-preset: full
+
+# Plattform: Sharkord Plugin
+platforms:
+  - sharkord
+
+# Agenten-Whitelist — alle Rollen inkl. docker + tester für Sharkord
+roles:
+  - orchestrator
+  - developer
+  - requirements
+  - validator
+  - documenter
+  - git
+  - release
+  - meta-feedback
+  - ideation
+  - agent-meta-manager
+  - feature
+  - agent-meta-scout
+  - docker
+  - tester
+
+# Projekt-Identität
+project:
+  name: sharkord-CastMate
+  prefix: cmate
+  short: CastMate
+
+# Sharkord platform overrides
+platform:
+  sharkord:
+    image_tag: "v0.0.18"
+    min_version: "0.0.18"
+    host_lan_ip: "127.0.0.1"
+
+variables:
+  # --- Projekt-Identität ---
+  PROJECT_NAME: sharkord-CastMate
+  PROJECT_DESCRIPTION: >-
+    Sharkord-Plugin das autorisierten Sharkord-Usern ermöglicht, ihren Screen und Audio
+    via OBS (RTMP/SRT) an einen lizenzfreien MediaMTX-Server zu streamen und gegenseitig
+    live anzuschauen und zu hören — ohne Sharkords interne Streaming-Mechanismen.
+  PROJECT_GOAL: >-
+    Sharkord-Community-User sollen ihren Bildschirm und Ton über OBS oder ähnliche
+    Software teilen und gegenseitig konsumieren können, vollständig lizenzfrei,
+    mit pfadbasierter Zugriffskontrolle pro User.
+
+  # --- Technologie ---
+  PLATFORM: "Sharkord Plugin SDK 0.0.18"
+  RUNTIME: "Bun (NICHT Node.js)"
+  PROJECT_LANGUAGES: "TypeScript"
+
+  # --- Sprachen ---
+  COMMUNICATION_LANGUAGE: Deutsch
+  USER_INPUT_LANGUAGE: Deutsch
+  DOCS_LANGUAGE: Englisch
+  INTERNAL_DOCS_LANGUAGE: Deutsch
+  CODE_LANGUAGE: Englisch
+
+  # --- Git ---
+  GIT_PLATFORM: GitHub
+  GIT_REMOTE_URL: https://github.com/Popoboxxo/sharkord-CastMate.git
+  GIT_MAIN_BRANCH: main
+
+  # --- Kommandos ---
+  BUILD_COMMAND: bun run build
+  TEST_COMMAND: bun test
+  DEV_COMMANDS: |
+    bun run build
+    bun run dev
+  TEST_COMMANDS: bun test
+  BUILD_COMMANDS: bun run build
+
+  # --- Projektkontext ---
+  PROJECT_CONTEXT: >-
+    sharkord-CastMate ist ein Sharkord-Plugin (SDK 0.0.18) das lizenzfreies
+    Screen- & Audio-Sharing für autorisierte Sharkord-User ermöglicht.
+    Kernkomponente ist MediaMTX (bluenviron/mediamtx:1.12.2) als selbst-gehosteter
+    RTSP/RTMP/SRT/WebRTC-Relay-Server. User können via OBS (SRT/RTMP) auf ihren
+    persönlichen Stream-Pfad publishen. Andere berechtigte User können diese Streams
+    per WebRTC/WHEP im Browser konsumieren. NAT-Traversal erfolgt über CoTURN.
+    Inspiration und Basis-Infrastruktur stammt von Florian Schumann
+    (florian.schumann@mailbox.org) — Credits müssen im Projekt sichtbar sein.
+    Auth: SHA256-gehashte Credentials, pfadbasiert (jeder User bekommt eigenen Pfad).
+    Kein proprietäres Streaming-Protokoll, alles open-source & lizenzfrei.
+  ARCHITECTURE: |
+    src/
+      index.ts              # Plugin Entry-Point (Sharkord SDK)
+      plugin.ts             # Plugin-Klasse & Lifecycle
+      mediamtx/
+        config.ts           # MediaMTX-Konfigurationsgenerierung
+        auth.ts             # User-Credentials & SHA256-Hashing
+        manager.ts          # Docker-Container-Lifecycle
+      sharkord/
+        permissions.ts      # Sharkord-User-Berechtigungsprüfung
+        events.ts           # Sharkord-Event-Hooks
+      frontend/
+        Stream.js           # WebRTC/WHEP Custom Element
+        StreamButton.js     # Stream-Auswahl Custom Element
+        view.js             # Hauptskript & API-Integration
+        index.html          # Stream-Viewer UI (Tailwind CSS v4)
+    docker/
+      docker-compose.yaml   # MediaMTX + CoTURN + Nginx Stack
+      mediamtx.yaml         # MediaMTX-Konfiguration (generiert)
+      turnserver.conf       # CoTURN-Konfiguration
+    dist/                   # Build-Output
+  CODE_CONVENTIONS: |
+    - TypeScript strict mode
+    - camelCase für Variablen, PascalCase für Klassen und Interfaces
+    - Keine any-Typen
+    - Sharkord Plugin SDK API-Konventionen einhalten
+    - Passwörter/Credentials NIEMALS im Klartext — immer SHA256 gehasht
+    - Credits an Florian Schumann (florian.schumann@mailbox.org) im Code sichtbar halten
+  LANGUAGE: TypeScript
+  PLUGIN_DIR_NAME: sharkord-CastMate
+
+  EXTRA_DONTS: |
+    - KEINE Node.js-spezifischen APIs — nur Bun
+    - KEINEN proprietären Streaming-Dienst einbinden (Twitch, YouTube etc.)
+    - KEINE Sharkord-internen Streaming-Mechanismen nutzen
+    - KEINE Credentials im Klartext speichern oder loggen
+  CODE_QUALITY_RULES: |
+    - Sharkord SDK-Typen vollständig nutzen
+    - MediaMTX REST API immer über generierte Clients ansprechen
+    - Docker-Lifecycle-Fehler immer graceful handlen
+  REQ_CATEGORIES: |
+    - Streaming (Publish/Subscribe via SRT, RTMP, WebRTC)
+    - Authentifizierung & Autorisierung (Sharkord-User → MediaMTX-Pfade)
+    - Docker-Infrastruktur (MediaMTX, CoTURN, Nginx)
+    - Frontend (WebRTC/WHEP Viewer, Stream-Grid)
+    - Plugin-Lifecycle (Sharkord SDK Integration)
+
+  # --- Snippets ---
+  TESTER_SNIPPETS_PATH: ""
+  DEVELOPER_SNIPPETS_PATH: ""
+
+  # --- meta-feedback Agent ---
+  AGENT_META_REPO: Popoboxxo/agent-meta
+
+  # --- Infrastruktur (Docker) ---
+  SYSTEM_DEPENDENCIES: "Docker, Bun"
+  SYSTEM_URLS: |
+    MediaMTX REST API: http://localhost:9997
+    Stream-Viewer: http://localhost:8889
+    WebRTC: udp://localhost:8189
+    SRT Publish: srt://localhost:8890
+  SERVICE_NAME: "sharkord"
+  CONTAINER_NAME: "castmate-mediamtx"
+  PRIMARY_PORT: "8889"
+  EXTRA_PORTS: "8890/udp, 8189/udp, 9997, 3478, 3478/udp, 5349"
+  EXTRA_VOLUMES: ""
+  EXTRA_ENV_VARS: ""
+  EXTRA_VOLUME_DEFINITIONS: ""
+  EXTRA_STARTUP_INFO: ""
+
+  # --- Release ---
+  BUILD_OUTPUT: "dist/"
+  ARTIFACT_ZIP_CMD: ""
+  ARTIFACT_TAR_CMD: ""
+  GH_ASSETS: ""
+  BUILD_SYSTEM_NOTES: "Bun-basierter Build, Plugin-Artefakt als .zip für Sharkord"
+  VERSION_DIST_BEHAVIOUR: "peerDependencies in package.json muss mit Sharkord min_version übereinstimmen"
+  TECH_STACK: "TypeScript, Bun, MediaMTX 1.12.2, CoTURN 4.5, Nginx 1.28, Docker, Sharkord Plugin SDK 0.0.18"
+  REQUIRED_BINARY_NAMES: "bun, docker"
+  REQUIRED_BINARIES_SECTION: |
+    - bun >= 1.0
+    - docker >= 24.0
+  BINARY_INSTALL_STEPS: |
+    bun: https://bun.sh/docs/installation
+    docker: https://docs.docker.com/get-docker/
