@@ -46,7 +46,7 @@ export interface ActionDeps {
  * channel ID N" in exactly that case. Probing it here keeps the failure a
  * state in the answer instead of an error in the log.
  */
-async function voiceRuntimeOpen(deps: ActionDeps, channelId: number): Promise<boolean> {
+function voiceRuntimeOpen(deps: ActionDeps, channelId: number): boolean {
   try {
     deps.manager.voiceState(channelId);
     return true;
@@ -66,7 +66,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
 
   // A voice channel without a runtime is an expected state, not an error:
   // the user is in a channel but no voice session is active there.
-  const voiceReady = channelId === undefined ? false : await voiceRuntimeOpen(deps, channelId);
+  const voiceReady = channelId === undefined ? false : voiceRuntimeOpen(deps, channelId);
 
   const streams = channelId
     ? await Promise.all(
