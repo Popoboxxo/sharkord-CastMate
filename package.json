@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "module": "src/server.ts",
   "sharkord": {
+    "id": "sharkord-castmate",
     "name": "CastMate",
     "author": "Popoboxxo",
     "homepage": "https://github.com/Popoboxxo/sharkord-CastMate",

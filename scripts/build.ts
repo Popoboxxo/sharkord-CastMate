@@ -19,7 +19,20 @@ const pkg = JSON.parse(readFileSync("package.json", "utf-8")) as {
   version: string;
   sharkord?: Record<string, string>;
 };
-const PLUGIN_NAME: string = pkg.name;
+
+/**
+ * The host validates plugin ids with zPluginId = /^[a-z0-9-]+$/ (max 64).
+ * A mixed-case id makes the server throw "Invalid plugin ID" at load time, so
+ * the build fails here instead of shipping an artifact that cannot load.
+ */
+const PLUGIN_ID_RE = /^[a-z0-9-]{1,64}$/;
+const PLUGIN_NAME: string = (pkg.sharkord?.id ?? pkg.name).toLowerCase();
+if (!PLUGIN_ID_RE.test(PLUGIN_NAME)) {
+  console.error(
+    `Invalid plugin id "${PLUGIN_NAME}": the host allows only lowercase letters, digits and dashes.`,
+  );
+  process.exit(1);
+}
 const OUTDIR = `dist/${PLUGIN_NAME}`;
 
 const isUrl = (s: unknown): s is string => typeof s === "string" && /^https?:\/\/.+/.test(s);
@@ -43,6 +56,24 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   console.log(`✓ server bundle: ${OUTDIR}/server/index.js`);
+
+  // The host refuses to load a plugin without a client entry, so S1 ships an
+  // empty one. React and @sharkord/ui come from the host at runtime.
+  mkdirSync(join(OUTDIR, "client"), { recursive: true });
+  const client = await Bun.build({
+    entrypoints: ["src/client/index.ts"],
+    outdir: join(OUTDIR, "client"),
+    target: "browser",
+    format: "esm",
+    minify: true,
+    naming: "index.[ext]",
+    external: ["react", "react-dom", "@sharkord/ui", "@sharkord/shared"],
+  });
+  if (!client.success) {
+    console.error("Client build failed:", client.logs);
+    process.exit(1);
+  }
+  console.log(`✓ client bundle: ${OUTDIR}/client/index.js`);
 
   const sk = pkg.sharkord ?? {};
   const manifest: Record<string, unknown> = {

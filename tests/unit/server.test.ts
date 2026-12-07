@@ -28,7 +28,7 @@ function mockContext(dataPath = makeTempDataPath()) {
   const ctx = {
     path: dataPath,
     dataPath,
-    pluginId: "sharkord-CastMate",
+    pluginId: "sharkord-castmate",
     logger: {
       log: (msg: string) => log.push(msg),
       debug: () => {},
