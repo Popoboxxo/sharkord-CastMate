@@ -1,0 +1,29 @@
+{
+  "name": "sharkord-CastMate",
+  "version": "0.1.0",
+  "module": "src/server.ts",
+  "sharkord": {
+    "name": "CastMate",
+    "author": "Popoboxxo",
+    "homepage": "https://github.com/Popoboxxo/sharkord-CastMate",
+    "description": "Stream your screen and audio to the Sharkord voice channel via OBS (RTMP/SRT) with per-user ingest paths."
+  },
+  "type": "module",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "build:zip": "bun run build && zip -r sharkord-CastMate.zip dist/*",
+    "test": "bun test",
+    "test:unit": "bun test tests/unit/",
+    "lint": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@sharkord/plugin-sdk": "0.0.33",
+    "@sharkord/shared": "0.0.33",
+    "@types/bun": "latest",
+    "@types/react": "^19.2.14"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "typescript": "^5"
+  }
+}

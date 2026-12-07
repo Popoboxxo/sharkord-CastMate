@@ -18,12 +18,37 @@ Sharkord plugin enabling authorized users to stream screen & audio via OBS (RTMP
 
 ## Features
 
-- Per-user persistent stream paths (`/live/<username>`)
+- Per-user persistent stream paths (`/live/<userId>-<slug>`)
 - OBS-compatible publishing via RTMP/SRT
-- Browser-based consumption via WebRTC/WHEP (no extra software)
-- Credentials delivered privately via DM
-- MediaMTX Docker stack auto-starts/stops with voice channel activity
-- Up to 6 concurrent streams per channel (configurable)
+- Credentials delivered privately via an ephemeral command
+- Read-only MediaMTX status (reachability, per-path auth warning)
+
+## Commands (S1)
+
+| Command | Ephemeral | Permission | What it does |
+|---------|-----------|------------|--------------|
+| `/castmate-me` | yes | — | Shows your path and whether a secret exists |
+| `/castmate-regenerate` | yes | — | Creates/rotates your secret, shown exactly once |
+| `/castmate-revoke` | yes | — | Revokes your own secret, keeps the path |
+| `/castmate-status` | yes | — | MediaMTX reachability + your path |
+| `/castmate-revoke-user <userId>` | yes | MANAGE_PLUGINS | Revokes one user's registration |
+| `/castmate-revoke-all <confirm>` | no | MANAGE_PLUGINS | Revokes every registration |
+
+Secrets are 32 random bytes (base64url), stored only as SHA-256 hashes in
+`<dataPath>/registrations.json` (mode 0600). The plaintext is shown once and
+cannot be recovered.
+
+MediaMTX configuration is never written by the plugin. It is read via the REST
+API only; `authMethod internal` + `user any` is reported as a warning in
+`/castmate-status`.
+
+## Development
+
+```bash
+bun install   # needs the @sharkord/* packages (not published on npm)
+bun test
+bun run build
+```
 
 ## Tech Stack
 
