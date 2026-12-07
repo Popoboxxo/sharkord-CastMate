@@ -3,7 +3,8 @@
  * names, ephemerality (secret-bearing commands must be ephemeral), and the
  * MANAGE_PLUGINS requirement on the admin commands.
  *
- * onLoad is exercised with a mock ctx that satisfies the parts it uses.
+ * onLoad is exercised with a mock ctx that satisfies the parts it uses:
+ * commands, settings, actions, events, channels, users, voice (S2).
  */
 
 import { describe, expect, it } from "bun:test";
@@ -22,9 +23,20 @@ interface Registered {
   executes: (ctx: { userId: number }, args: never) => Promise<unknown>;
 }
 
-function mockContext(dataPath = makeTempDataPath()) {
+interface RegisteredAction {
+  name: string;
+  executes: (ctx: { userId: number }, payload: never) => Promise<unknown>;
+}
+
+export function mockContext(dataPath = makeTempDataPath()) {
   const registered: Registered[] = [];
+  const actions: RegisteredAction[] = [];
+  const events: string[] = [];
   const log: string[] = [];
+  const settings = new Map<string, unknown>([
+    ["maxStreams", 6],
+    ["ffmpegPath", "ffmpeg"],
+  ]);
   const ctx = {
     path: dataPath,
     dataPath,
@@ -35,14 +47,44 @@ function mockContext(dataPath = makeTempDataPath()) {
       error: (msg: string) => log.push(`ERROR ${msg}`),
     },
     commands: { register: (command: Registered) => registered.push(command) },
+    actions: { register: (action: RegisteredAction) => actions.push(action) },
+    settings: {
+      register: async (definitions: Array<{ key: string; defaultValue: unknown }>) => {
+        for (const d of definitions) if (!settings.has(d.key)) settings.set(d.key, d.defaultValue);
+        return {
+          get: (key: string) => settings.get(key),
+          set: (key: string, value: unknown) => settings.set(key, value),
+        };
+      },
+    },
+    events: {
+      on: (event: string, _handler: unknown) => {
+        events.push(event);
+        return () => {};
+      },
+    },
+    channels: { list: async () => [] },
     users: { get: async (id: number) => ({ id, name: `User ${id}` }) },
     permissions: { userCan: async (_id: number, _p: Permission) => true },
+    voice: {
+      getState: () => ({ users: [], externalStreams: {}, activeSince: null }),
+      getRouter: () => {
+        throw new Error("no voice runtime in this test");
+      },
+      createWebRtcTransport: async () => {
+        throw new Error("no voice runtime in this test");
+      },
+      createStream: () => {
+        throw new Error("no voice runtime in this test");
+      },
+      getListenInfo: () => ({ ip: "127.0.0.1", announcedAddress: undefined }),
+    },
   };
-  return { ctx, registered, log };
+  return { ctx, registered, actions, events, log };
 }
 
 describe("onLoad", () => {
-  it("registers exactly the S1 commands", async () => {
+  it("registers the S1 and S2 commands", async () => {
     const { ctx, registered } = mockContext();
     await onLoad(ctx as never);
     expect(registered.map((c) => c.name).sort()).toEqual([
@@ -52,6 +94,8 @@ describe("onLoad", () => {
       "castmate-revoke-all",
       "castmate-revoke-user",
       "castmate-status",
+      "castmate-stop",
+      "castmate-watch",
     ]);
   });
 
@@ -91,5 +135,35 @@ describe("onLoad", () => {
     const { ctx, log } = mockContext();
     await onLoad(ctx as never);
     expect(log.join("\n")).not.toMatch(/Secret:|live\//);
+  });
+
+  it("registers the four client actions (CMATE-048: called with three args)", async () => {
+    const { ctx, actions } = mockContext();
+    await onLoad(ctx as never);
+    expect(actions.map((a) => a.name).sort()).toEqual(["paths", "start", "status", "stop"]);
+  });
+
+  it("subscribes to the voice runtime events (CMATE-042/043)", async () => {
+    const { ctx, events } = mockContext();
+    await onLoad(ctx as never);
+    expect(events).toContain("voice:runtime_initialized");
+    expect(events).toContain("voice:runtime_closed");
+  });
+
+  it("writes the ingest config with registered paths only (CMATE-027)", async () => {
+    const { ctx, registered } = mockContext();
+    await onLoad(ctx as never);
+    const regenerate = registered.find((c) => c.name === "castmate-regenerate")!;
+    await regenerate.executes({ userId: 7 }, undefined as never);
+    // onLoad wrote an empty config; a second write with the new path:
+    const { loadStore } = await import("../../src/store");
+    const { writeIngestConfig, ingestConfigPath } = await import("../../src/ingest-config");
+    const users = Object.values((await loadStore(ctx.dataPath)).users);
+    await writeIngestConfig(ctx.dataPath, users);
+    const text = await Bun.file(ingestConfigPath(ctx.dataPath)).text();
+    expect(text).toContain('"live/7-user-7":');
+    // The header says "Contains no secrets."; the generated paths carry none.
+    expect(text).not.toContain("Secret:");
+    expect(text).not.toMatch(/pass(word)?:/i);
   });
 });

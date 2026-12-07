@@ -1,0 +1,436 @@
+/**
+ * Stream manager (S2): the piece that turns a MediaMTX ingest into a stream
+ * in the Sharkord voice router, and takes it down again.
+ *
+ * One flow per stream:
+ *
+ *   MediaMTX path goes live (polled)
+ *     -> bridge: ctx.voice.createWebRtcTransport / getRouter on the channel
+ *        -> PlainTransport? No: the host's createStream takes mediasoup
+ *           Producers, so the manager asks the channel router for a
+ *           PlainTransport, spawns ffmpeg -c copy -> RTP into it,
+ *           consumes the RTP as video/audio producers,
+ *           then ctx.voice.createStream({ producers }).
+ *     -> registry entry with the ffmpeg pid and the stream id
+ *
+ * Every host call that throws without a voice runtime is caught and turned
+ * into a normal result (CMATE-016/017/018): the caller gets a message, the
+ * plugin keeps running.
+ *
+ * No host object is imported at module level except types, so the manager is
+ * fully testable with a fake context (see tests/unit/stream-manager.test.ts).
+ *
+ * Credits: Inspiration and base infrastructure by Florian Schumann
+ * (florian.schumann@mailbox.org).
+ */
+
+import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from "./bridge";
+import { StreamRegistry } from "./stream-registry";
+import type { MediaMtxConfig, StreamEntry } from "./types";
+
+/** How often the MediaMTX path list is polled (ms). Not a busy loop. */
+export const POLL_INTERVAL_MS = 4000;
+
+/** Minimal logger contract (ctx.logger). */
+export interface Logger {
+  log: (...args: unknown[]) => void;
+  debug: (...args: unknown[]) => void;
+  error: (...args: unknown[]) => void;
+}
+
+/**
+ * The slice of the host context the manager touches. Kept structural so the
+ * tests do not need the real SDK or mediasoup.
+ */
+export interface StreamManagerDeps {
+  logger: Logger;
+  dataPath: string;
+  mediaMtx: MediaMtxConfig & { apiHost?: string; rtspPort?: number };
+  registry: StreamRegistry;
+  /** Reads live paths from MediaMTX; never throws. */
+  listActivePaths: (config: MediaMtxConfig) => Promise<{
+    paths: Array<{ name: string; source?: string | null; readers?: number }>;
+    error?: string;
+  }>;
+  /** Resolves a registration by path, to map ingest paths to users. */
+  findRegistrationByPath: (path: string) => Promise<{ userId: number; secretHash: string | null } | undefined>;
+  /** Host voice API (ctx.voice), structural. */
+  voice: VoiceApi;
+  /** Starts ffmpeg; injectable so tests assert the args without a process. */
+  spawn?: SpawnFn;
+  /** ffmpeg binary, from a setting. */
+  ffmpegPath?: string;
+  /** Clock, injectable for tests. */
+  now?: () => number;
+  /** Channel limit read from settings; default 6 (CMATE-015). */
+  maxStreams?: () => number;
+  /** The voice channel a user is connected to, from the host's voice state. */
+  channelIdForUser?: (userId: number) => Promise<number | undefined>;
+}
+
+/**
+ * The voice functions used. `createWebRtcTransport` is part of the S2 design
+ * (CMATE-018) and deliberately called on start so a missing runtime fails
+ * here, before ffmpeg is spawned.
+ */
+export interface VoiceApi {
+  createWebRtcTransport: (channelId: number) => Promise<unknown>;
+  getRouter: (channelId: number) => RouterLike;
+  createStream: (options: {
+    channelId: number;
+    title: string;
+    key: string;
+    ownerUserId?: number;
+    producers: { audio?: unknown; video?: unknown };
+  }) => { streamId: number; remove: () => void };
+  getListenInfo: () => { ip: string; announcedAddress?: string };
+  getState?: (channelId: number) => { externalStreams?: Record<number, { tracks?: { audio?: boolean; video?: boolean } }> };
+}
+
+/** The mediasoup Router as far as the manager uses it. */
+export interface RouterLike {
+  rtpCapabilities: unknown;
+  createPlainTransport: (options: Record<string, unknown>) => Promise<PlainTransportLike>;
+}
+
+export interface PlainTransportLike {
+  id: string;
+  tuple?: { localPort?: number; localAddress?: string };
+  sctpTuple?: unknown;
+  connect: (options: { ip: string; port: number; rtcpPort?: number }) => Promise<void>;
+  produce: (options: Record<string, unknown>) => Promise<ProducerLike>;
+  close: () => void;
+}
+
+export interface ProducerLike {
+  id: string;
+  kind: string;
+  close: () => void;
+  observer: { on: (event: "close", handler: () => void) => void };
+}
+
+/** Result of a start attempt: a message for the user, never a throw. */
+export type StartResult =
+  | { ok: true; entry: StreamEntry; message: string }
+  | { ok: false; reason: "no-voice" | "limit" | "duplicate" | "unknown-path" | "bridge" | "media"; message: string };
+
+/** Internal per-stream bridge state: handle + producers + transPort. */
+interface RunningBridge {
+  ffmpeg?: BridgeHandle;
+  plain?: PlainTransportLike;
+  video?: ProducerLike;
+  audio?: ProducerLike;
+  stream?: { streamId: number; remove: () => void };
+}
+
+export class StreamManager {
+  private running = new Map<string, RunningBridge>();
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private polling = false;
+  private closed = false;
+
+  constructor(private readonly deps: StreamManagerDeps) {}
+
+  /** The registry, for actions and pages. */
+  get registry(): StreamRegistry {
+    return this.deps.registry;
+  }
+
+  /**
+   * Starts polling MediaMTX for path changes. Idempotent: a second call keeps
+   * the first timer (CMATE-025's spirit for plugin-side state).
+   */
+  startPolling(intervalMs = POLL_INTERVAL_MS): void {
+    if (this.pollTimer || this.closed) return;
+    this.pollTimer = setInterval(() => void this.pollOnce(), intervalMs);
+    // Do not keep the process alive for the poll.
+    (this.pollTimer as { unref?: () => void }).unref?.();
+    this.deps.logger.debug(`CastMate: polling MediaMTX every ${intervalMs}ms`);
+  }
+
+  stopPolling(): void {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  /**
+   * One poll: read live paths, start bridges for registered ones, stop
+   * bridges whose path went idle. Never throws; errors are logged once per
+   * poll and the loop keeps going (CMATE-026).
+   */
+  async pollOnce(): Promise<void> {
+    if (this.polling || this.closed) return;
+    this.polling = true;
+    try {
+      const { paths, error } = await this.deps.listActivePaths(this.deps.mediaMtx);
+      if (error) {
+        this.deps.logger.error(`CastMate: MediaMTX poll failed: ${error}`);
+        return;
+      }
+      const live = new Set(paths.map((p) => p.name));
+
+      // Paths that went away: tear their bridges down.
+      for (const entry of this.deps.registry.listAll()) {
+        if (!live.has(entry.path) && this.running.has(entry.path)) {
+          this.deps.logger.log(`CastMate: ingest for ${entry.path} ended, stopping stream`);
+          await this.stopByPath(entry.path, "ingest ended");
+        }
+      }
+
+      // New publishers: bridge each registered path once.
+      for (const path of paths) {
+        if (this.deps.registry.has(path.name)) continue;
+        const registration = await this.deps.findRegistrationByPath(path.name);
+        if (!registration) continue; // not ours
+        await this.startForPath(path.name, registration.userId, "auto");
+      }
+    } catch (err) {
+      this.deps.logger.error(`CastMate: poll error: ${describe(err)}`);
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  /**
+   * Starts a bridge for a path in the channel the user is in.
+   *
+   * The voice runtime check comes first: createWebRtcTransport throws when the
+   * channel has none, which is exactly CMATE-017's carrier, and the answer is
+   * a plain message instead of an exception (CMATE-016).
+   */
+  async startForPath(
+    path: string,
+    userId: number,
+    trigger: "auto" | "manual",
+    channelId?: number,
+  ): Promise<StartResult> {
+    const targetChannel = channelId ?? (await this.deps.channelIdForUser?.(userId));
+    if (targetChannel === undefined) {
+      return {
+        ok: false,
+        reason: "no-voice",
+        message: "Join a voice channel first - CastMate streams into the voice channel you are in.",
+      };
+    }
+    if (this.deps.registry.has(path)) {
+      return { ok: false, reason: "duplicate", message: `A stream for ${path} is already running.` };
+    }
+    if (this.deps.registry.ownerStream(userId)) {
+      return { ok: false, reason: "duplicate", message: "You already have a stream running - stop it first." };
+    }
+    if (this.deps.registry.isFull(targetChannel)) {
+      return {
+        ok: false,
+        reason: "limit",
+        message: `This voice channel is at its limit of ${this.deps.registry.maxStreams()} streams.`,
+      };
+    }
+
+    // CMATE-017/018: without a runtime this throws; treat it as a condition.
+    try {
+      await this.deps.voice.createWebRtcTransport(targetChannel);
+    } catch (err) {
+      this.deps.logger.debug(`CastMate: no voice runtime for channel ${targetChannel}: ${describe(err)}`);
+      return {
+        ok: false,
+        reason: "no-voice",
+        message: "No voice channel is open here - join the voice channel first, then start the stream.",
+      };
+    }
+
+    const startedAt = (this.deps.now ?? Date.now)();
+    const entry: StreamEntry = {
+      path,
+      userId,
+      channelId: targetChannel,
+      protocol: "unknown",
+      startedAt,
+    };
+    // Reserve the slot first so two poll ticks cannot both pass the limit.
+    const added = this.deps.registry.add(entry);
+    if (!added.ok) {
+      return {
+        ok: false,
+        reason: added.reason,
+        message:
+          added.reason === "limit"
+            ? `This voice channel is at its limit of ${this.deps.registry.maxStreams()} streams.`
+            : "That stream is already running.",
+      };
+    }
+
+    const running: RunningBridge = {};
+    this.running.set(path, running);
+
+    try {
+      const attached = await this.attachMedia(path, targetChannel, userId, running);
+      if (!attached.ok) {
+        await this.stopByPath(path, attached.message);
+        return { ok: false, reason: "media", message: attached.message };
+      }
+      const title = path.split("/").pop() ?? path;
+      const stream = this.deps.voice.createStream({
+        channelId: targetChannel,
+        title: `CastMate: ${title}`,
+        key: path,
+        ownerUserId: userId,
+        producers: { video: running.video, audio: running.audio },
+      });
+      running.stream = stream;
+      const updated = this.deps.registry.update(path, { streamId: stream.streamId, processId: running.ffmpeg?.pid });
+      this.deps.logger.log(
+        `CastMate: ${trigger} stream started for ${path} in channel ${targetChannel} (stream ${stream.streamId})`,
+      );
+      return {
+        ok: true,
+        entry: updated ?? entry,
+        message: `Stream for ${path} is live in your voice channel.`,
+      };
+    } catch (err) {
+      this.deps.logger.error(`CastMate: could not start stream for ${path}: ${describe(err)}`);
+      await this.stopByPath(path, "start failed");
+      return { ok: false, reason: "bridge", message: `Stream could not be started: ${describe(err)}` };
+    }
+  }
+
+  /** Optional hook the host context provides: channel of a user. */
+  private get channelIdForUserHook(): ((userId: number) => Promise<number | undefined>) | undefined {
+    return this.deps.channelIdForUser;
+  }
+
+  /**
+   * Creates the PlainTransport on the channel router, connects ffmpeg's RTP to
+   * it and produces video + audio. Split out so the failure steps are
+   * individually testable.
+   */
+  private async attachMedia(
+    path: string,
+    channelId: number,
+    userId: number,
+    running: RunningBridge,
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    let router: RouterLike;
+    try {
+      router = this.deps.voice.getRouter(channelId);
+    } catch (err) {
+      return { ok: false, message: `No voice runtime for this channel (${describe(err)}).` };
+    }
+
+    const listen = this.deps.voice.getListenInfo();
+    const plain = await router.createPlainTransport({
+      listenIp: { ip: listen.ip, announcedIp: listen.announcedAddress },
+      rtcpMux: true,
+      comedia: true,
+    });
+    running.plain = plain;
+
+    const videoPort = plain.tuple?.localPort ?? 0;
+    // One transport, rtcpMux: mediasoup gives the video RTP on localPort and
+    // the audio RTP on the next port. Both are stable for the transport's life.
+    const audioPort = videoPort + 1;
+    await plain.connect({ ip: "127.0.0.1", port: videoPort, rtcpPort: audioPort });
+
+    running.video = await plain.produce({
+      kind: "video",
+      rtpParameters: {
+        codecs: [{ mimeType: "video/H264", payloadType: 102, clockRate: 90000 }],
+        encodings: [{ ssrc: 22222222 }],
+      },
+    });
+    running.audio = await plain.produce({
+      kind: "audio",
+      rtpParameters: {
+        codecs: [{ mimeType: "audio/opus", payloadType: 111, clockRate: 48000, channels: 2 }],
+        encodings: [{ ssrc: 11111111 }],
+      },
+    });
+
+    const args = buildFfmpegArgs({
+      mediaMtx: this.deps.mediaMtx,
+      path,
+      targets: {
+        host: "127.0.0.1",
+        videoPort,
+        audioPort,
+        videoPayloadType: 102,
+        audioPayloadType: 111,
+      },
+    });
+
+    const spawn = this.deps.spawn;
+    if (!spawn) return { ok: false, message: "No process spawner available." };
+    const bridge = spawnBridge(spawn, this.deps.ffmpegPath ?? "ffmpeg", args);
+    if (!bridge.ok) return { ok: false, message: `ffmpeg could not start: ${bridge.error}` };
+    running.ffmpeg = bridge.handle;
+    void bridge.handle.exited.then((code) => {
+      if (this.closed) return;
+      if (code !== 0 && this.deps.registry.has(path)) {
+        this.deps.logger.error(`CastMate: ffmpeg for ${path} exited with ${code}`);
+        void this.stopByPath(path, "ffmpeg exited");
+      }
+    });
+    return { ok: true };
+  }
+
+  /** Stops one stream by path: ffmpeg, producers, transport, voice stream. */
+  async stopByPath(path: string, reason = "requested"): Promise<boolean> {
+    const running = this.running.get(path);
+    this.running.delete(path);
+    const entry = this.deps.registry.remove(path);
+    if (!running && !entry) return false;
+
+    try {
+      if (running?.ffmpeg) await running.ffmpeg.stop();
+    } catch (err) {
+      this.deps.logger.error(`CastMate: ffmpeg stop failed for ${path}: ${describe(err)}`);
+    }
+    try {
+      running?.stream?.remove();
+    } catch (err) {
+      this.deps.logger.error(`CastMate: stream remove failed for ${path}: ${describe(err)}`);
+    }
+    try {
+      running?.video?.close();
+      running?.audio?.close();
+      running?.plain?.close();
+    } catch (err) {
+      this.deps.logger.error(`CastMate: media close failed for ${path}: ${describe(err)}`);
+    }
+    this.deps.logger.log(`CastMate: stream stopped for ${path} (${reason})`);
+    return true;
+  }
+
+  /** Stops the caller's own stream. */
+  async stopForUser(userId: number): Promise<boolean> {
+    const entry = this.deps.registry.ownerStream(userId);
+    if (!entry) return false;
+    return this.stopByPath(entry.path, "user stopped");
+  }
+
+  /** voice:runtime_closed - everything in that channel goes down. */
+  async onRuntimeClosed(channelId: number): Promise<number> {
+    const entries = this.deps.registry.listChannel(channelId);
+    for (const entry of entries) await this.stopByPath(entry.path, "voice runtime closed");
+    return entries.length;
+  }
+
+  /** voice:runtime_initialized - nothing to start eagerly; log for ops. */
+  onRuntimeInitialized(channelId: number): void {
+    this.deps.logger.debug(`CastMate: voice runtime ready for channel ${channelId}`);
+  }
+
+  /** onUnload: kill ffmpeg, close producers/transports/streams, stop polling. */
+  async shutdown(): Promise<void> {
+    this.closed = true;
+    this.stopPolling();
+    for (const entry of this.deps.registry.listAll()) {
+      await this.stopByPath(entry.path, "plugin unloaded");
+    }
+    this.running.clear();
+    this.deps.registry.clear();
+  }
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

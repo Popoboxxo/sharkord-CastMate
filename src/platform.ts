@@ -30,7 +30,7 @@ function authHeaders(config: MediaMtxConfig): Record<string, string> {
   return { Authorization: `Basic ${btoa(`${config.apiUser}:${config.apiPass}`)}` };
 }
 
-async function apiGet(config: MediaMtxConfig, apiPath: string): Promise<unknown> {
+export async function apiGet(config: MediaMtxConfig, apiPath: string): Promise<unknown> {
   const url = `${config.apiUrl.replace(/\/+$/, "")}${apiPath}`;
   const res = await fetch(url, {
     headers: authHeaders(config),
@@ -108,5 +108,53 @@ export async function probeMediaMtx(
     return { reachable: true, authPerPath: warnings.length === 0, warnings, activePaths };
   } catch (err) {
     return { reachable: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Reads every active publisher path from MediaMTX (S2).
+ *
+ * Only paths that are ready count as live; a path configured in the file but
+ * idle is not a stream. Never throws: an unreachable MediaMTX is an empty list
+ * plus an error string, so the polling loop can log it and keep running
+ * (CMATE-026).
+ */
+export async function listActivePaths(
+  config: MediaMtxConfig,
+): Promise<{ paths: MediaMtxPath[]; error?: string }> {
+  try {
+    const response = (await apiGet(config, "/v3/paths/list")) as MediaMtxPathsResponse;
+    const paths = (response.items ?? []).filter((p) => p.ready === true && p.source === "publisher");
+    return { paths };
+  } catch (err) {
+    return { paths: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Flips `runOnDemand` off for one path through the API so a publisher's
+ * connection is not dropped on reconfiguration.
+ *
+ * MediaMTX applies runtime patches per path (PATCH /v3/config/paths/patch/
+ * <name>). Never throws: returns the error message instead, and the caller
+ * only logs it (CMATE-026).
+ */
+export async function patchPathConfig(
+  config: MediaMtxConfig,
+  pathName: string,
+  values: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const url = `${config.apiUrl.replace(/\/+$/, "")}/v3/config/paths/patch/${encodeURIComponent(pathName)}`;
+  try {
+    const res = await fetch(url, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...authHeaders(config) },
+      body: JSON.stringify(values),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    if (!res.ok) return { ok: false, error: `PATCH ${pathName} -> HTTP ${res.status}` };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

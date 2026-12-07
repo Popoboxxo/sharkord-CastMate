@@ -1,17 +1,21 @@
 /**
  * CastMate server entry (Plugin-SDK 2, Sharkord v0.0.33).
  *
- * S1 scope: per-user stream paths, secret lifecycle, status. No ffmpeg bridge,
- * no MediaMTX configuration writing.
+ * S1: per-user stream paths, secret lifecycle, status.
+ * S2: stream registry per channel, MediaMTX ingest polling, ffmpeg bridge into
+ *     the Sharkord voice router, per-channel limit, voice runtime events, and
+ *     the ingest config generator. No Docker spawn: MediaMTX is a compose
+ *     sidecar the plugin only talks to over its HTTP API.
  *
- * Every command is registered here; the logic lives in ./commands.ts so it is
- * testable without the host.
+ * Every command is registered here; the logic lives in ./commands.ts and
+ * ./actions.ts so it is testable without the host.
  *
  * Credits: Inspiration and base infrastructure by Florian Schumann
  * (florian.schumann@mailbox.org).
  */
 
 import type { Permission, PluginContext, UnloadPluginContext } from "@sharkord/plugin-sdk";
+import { buildStatus, startStream, stopStream, type ActionDeps } from "./actions";
 import {
   handleMe,
   handleRegenerate,
@@ -21,8 +25,25 @@ import {
   handleStatus,
   type HandlerDeps,
 } from "./commands";
+import { writeIngestConfig } from "./ingest-config";
 import { resolveMediaMtxConfig } from "./platform";
-import { MANAGE_PLUGINS, type CastMateContract } from "./types";
+import { listActivePaths } from "./platform";
+import { loadStore } from "./store";
+import { StreamRegistry } from "./stream-registry";
+import { StreamManager, type StreamManagerDeps } from "./stream-manager";
+import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig } from "./types";
+
+/** Default cap when the setting is missing (CMATE-015). */
+const DEFAULT_MAX_STREAMS = 6;
+
+/** Everything onLoad builds once and hands to actions, events and unload. */
+export interface CastMateRuntime {
+  deps: HandlerDeps;
+  actionDeps: ActionDeps;
+  manager: StreamManager;
+  registry: StreamRegistry;
+  unsubscribers: Array<() => void>;
+}
 
 /** Builds the handler dependencies from the host context. */
 export function createDeps(ctx: PluginContext<CastMateContract>): HandlerDeps {
@@ -97,13 +118,220 @@ export function registerCommands(ctx: PluginContext<CastMateContract>, deps: Han
   });
 }
 
+/** S2 commands that need the stream manager. */
+export function registerStreamCommands(ctx: PluginContext<CastMateContract>, actionDeps: ActionDeps): void {
+  ctx.commands.register({
+    name: "castmate-watch",
+    description: "Start watching an ingest stream in your voice channel.",
+    args: [{ name: "path", description: "MediaMTX path (default: your own)", type: "string", required: false }],
+    ephemeral: true,
+    executes: async (invoker, args) => startStream(actionDeps, invoker.userId, args.path),
+  });
+
+  ctx.commands.register({
+    name: "castmate-stop",
+    description: "Stop your own CastMate stream.",
+    ephemeral: true,
+    executes: async (invoker) => stopStream(actionDeps, invoker.userId),
+  });
+}
+
+/** Registers the S2 actions the client slots call (CMATE-048: three args). */
+export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps: ActionDeps): void {
+  ctx.actions.register({
+    name: "status",
+    description: "CastMate status for the calling user.",
+    executes: async (invoker) => buildStatus(actionDeps, invoker.userId),
+  });
+  ctx.actions.register({
+    name: "start",
+    description: "Start bridging your ingest into your voice channel.",
+    executes: async (invoker, payload) => startStream(actionDeps, invoker.userId, payload?.path),
+  });
+  ctx.actions.register({
+    name: "stop",
+    description: "Stop your own stream.",
+    executes: async (invoker) => stopStream(actionDeps, invoker.userId),
+  });
+  ctx.actions.register({
+    name: "paths",
+    description: "Your RTMP/SRT publish URLs (no secret).",
+    executes: async (invoker) => {
+      const snapshot = await buildStatus(actionDeps, invoker.userId);
+      return snapshot.publish ?? null;
+    },
+  });
+}
+
+/** The settings every S2 deployment reads (CMATE-015/049). */
+export async function registerSettings(
+  ctx: PluginContext<CastMateContract>,
+): Promise<{ maxStreams: () => number; ffmpegPath: () => string }> {
+  const settings = await ctx.settings.register([
+    {
+      key: "maxStreams",
+      name: "Max streams per voice channel",
+      description: "How many CastMate streams can run in one voice channel at once.",
+      type: "number" as const,
+      defaultValue: DEFAULT_MAX_STREAMS,
+    },
+    {
+      key: "ffmpegPath",
+      name: "ffmpeg binary",
+      description: "Path to ffmpeg used for the -c copy bridge.",
+      type: "string" as const,
+      defaultValue: "ffmpeg",
+    },
+    {
+      key: "pollIntervalMs",
+      name: "MediaMTX poll interval (ms)",
+      description: "How often the plugin asks MediaMTX which paths are live.",
+      type: "number" as const,
+      defaultValue: 4000,
+    },
+    {
+      key: "defaultProtocol",
+      name: "Default ingest protocol",
+      description: "Protocol suggested to streamers.",
+      type: "enum" as const,
+      defaultValue: "rtmp",
+      options: [
+        { value: "rtmp", label: "RTMP (universal)" },
+        { value: "srt", label: "SRT (unstable networks)" },
+      ],
+    },
+  ]);
+  return {
+    maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
+    ffmpegPath: () => String(settings.get("ffmpegPath") ?? "ffmpeg"),
+  };
+}
+
+/**
+ * Builds the S2 runtime: registry, manager, action deps and the voice event
+ * handlers. Split from onLoad so a test can call it with a fake context.
+ */
+export async function createRuntime(
+  ctx: PluginContext<CastMateContract>,
+  options: {
+    maxStreams: () => number;
+    ffmpegPath: () => string;
+    mediaMtx?: MediaMtxConfig;
+  },
+): Promise<CastMateRuntime> {
+  const mediaMtx = options.mediaMtx ?? resolveMediaMtxConfig();
+  const registry = new StreamRegistry(options.maxStreams);
+
+  const channelIdForUser = async (userId: number): Promise<number | undefined> => {
+    for (const channel of await ctx.channels.list()) {
+      const state = ctx.voice.getState(channel.id);
+      if (state.users.some((u) => u.userId === userId)) return channel.id;
+    }
+    return undefined;
+  };
+
+  const managerDeps: StreamManagerDeps = {
+    logger: ctx.logger,
+    dataPath: ctx.dataPath,
+    mediaMtx,
+    registry,
+    listActivePaths,
+    findRegistrationByPath: async (path) => {
+      const store = await loadStore(ctx.dataPath);
+      const reg = Object.values(store.users).find((r) => r.path === path);
+      return reg ? { userId: reg.userId, secretHash: reg.secretHash } : undefined;
+    },
+    voice: ctx.voice,
+    ffmpegPath: options.ffmpegPath(),
+    maxStreams: options.maxStreams,
+    channelIdForUser,
+  };
+  const manager = new StreamManager(managerDeps);
+
+  const actionDeps: ActionDeps = {
+    manager,
+    mediaMtx,
+    channelIdForUser,
+    pathForUser: async (userId) => {
+      const store = await loadStore(ctx.dataPath);
+      return Object.values(store.users).find((r) => r.userId === userId)?.path;
+    },
+    displayName: async (userId) => (await ctx.users.get(userId))?.name ?? `user ${userId}`,
+    isMediaMtxReachable: async () => {
+      const { paths, error } = await listActivePaths(mediaMtx);
+      return error === undefined && paths.length >= 0;
+    },
+  };
+
+  const unsubscribers: Array<() => void> = [];
+  unsubscribers.push(
+    ctx.events.on("voice:runtime_initialized", ({ channelId }) => {
+      manager.onRuntimeInitialized(channelId);
+    }),
+    ctx.events.on("voice:runtime_closed", ({ channelId }) => {
+      void manager.onRuntimeClosed(channelId).catch((err: unknown) => {
+        ctx.logger.error(`CastMate: cleanup after runtime close failed: ${String(err)}`);
+      });
+    }),
+  );
+
+  return { deps: createDeps(ctx), actionDeps, manager, registry, unsubscribers };
+}
+
 export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void> {
   const deps = createDeps(ctx);
   registerCommands(ctx, deps);
-  ctx.logger.log("CastMate loaded (S1: paths, secrets, status)");
+
+  const settings = await registerSettings(ctx);
+  const runtime = await createRuntime(ctx, {
+    maxStreams: settings.maxStreams,
+    ffmpegPath: settings.ffmpegPath,
+  });
+  registerStreamCommands(ctx, runtime.actionDeps);
+  registerActions(ctx, runtime.actionDeps);
+  runtime.manager.startPolling();
+
+  // The ingest config lists registered paths only; a failure here must not
+  // stop the plugin (CMATE-026).
+  try {
+    const store = await loadStore(ctx.dataPath);
+    await writeIngestConfig(ctx.dataPath, Object.values(store.users));
+  } catch (err) {
+    ctx.logger.error(`CastMate: could not write ingest config: ${String(err)}`);
+  }
+
+  ctx.logger.log("CastMate loaded (S2: streams, MediaMTX ingest, voice bridge)");
 }
 
-export function onUnload(ctx: UnloadPluginContext): void {
-  // S1 keeps no timers, sockets or file handles open; nothing to clean up.
+export async function onUnload(ctx: UnloadPluginContext): Promise<void> {
+  // S2 keeps a poll timer, ffmpeg processes, producers, transports and voice
+  // streams open; the runtime's shutdown closes them (CMATE-041).
+  await shutdownRuntime();
   ctx.logger.log("CastMate unloaded");
+}
+
+/**
+ * onUnload holds no reference to the runtime (the host calls it with a
+ * smaller context), so the last created runtime is shut down here. One
+ * plugin instance per process, so a single slot is enough.
+ */
+let currentRuntime: CastMateRuntime | null = null;
+
+/** Sets the runtime onUnload will shut down; called by onLoad. */
+export function setCurrentRuntime(runtime: CastMateRuntime): void {
+  currentRuntime = runtime;
+}
+
+async function shutdownRuntime(): Promise<void> {
+  const runtime = currentRuntime;
+  currentRuntime = null;
+  if (!runtime) return;
+  for (const off of runtime.unsubscribers) {
+    try {
+      off();
+    } catch {
+      // the host removes handlers on unload anyway
+    }
+  }
+  await runtime.manager.shutdown();
 }

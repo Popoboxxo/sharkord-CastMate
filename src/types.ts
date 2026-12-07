@@ -1,5 +1,5 @@
 /**
- * Shared types for CastMate (S1).
+ * Shared types for CastMate (S1 + S2).
  *
  * Credits: Inspiration and base infrastructure by Florian Schumann
  * (florian.schumann@mailbox.org).
@@ -54,6 +54,11 @@ export interface MediaMtxPath {
   name: string;
   ready?: boolean;
   readerCount?: number;
+  /** "publisher" while an encoder is pushing, null when idle. */
+  source?: string | null;
+  /** Bytes in/out, used for the viewer count heuristic of S2. */
+  bytesReceived?: number;
+  readers?: number;
 }
 
 export interface MediaMtxPathsResponse {
@@ -114,8 +119,74 @@ export type CastMateCommands = {
     args: { confirm: boolean };
     response: string;
   };
+  /** S2: start watching an active ingest path in a voice channel. */
+  "castmate-watch": {
+    args: { path?: string };
+    response: string;
+  };
+  /** S2: stop the caller's own stream. */
+  "castmate-stop": {
+    args: Record<string, never>;
+    response: string;
+  };
+};
+
+/** One stream in the registry: who ingests, where it is bridged, how. */
+export interface StreamEntry {
+  /** MediaMTX path, e.g. "live/12-alice". */
+  path: string;
+  /** The registered owner of the path. */
+  userId: number;
+  /** Voice channel the stream is bridged into. */
+  channelId: number;
+  /** Ingest protocol the publisher used. */
+  protocol: "rtmp" | "srt" | "unknown";
+  /** Unix ms when the bridge started. */
+  startedAt: number;
+  /** Handle of the ffmpeg process feeding the voice router. */
+  processId?: number;
+  /** Stream id returned by ctx.voice.createStream. */
+  streamId?: number;
+}
+
+/** Answer of the `status` action, read by every client slot. */
+export interface StatusSnapshot {
+  /** Voice channel the caller is in, if any. */
+  channelId?: number;
+  /** Number of streams in that channel. */
+  activeStreams: number;
+  /** Configured per-channel limit. */
+  maxStreams: number;
+  /** The caller's own stream, if one is running. */
+  own: { path: string; startedAt: number; protocol: StreamEntry["protocol"] } | null;
+  /** Every stream in the caller's channel, for the Streams page. */
+  streams: Array<{
+    path: string;
+    userId: number;
+    displayName: string;
+    protocol: StreamEntry["protocol"];
+    startedAt: number;
+    viewers: number;
+  }>;
+  /** MediaMTX reachability, never throws. */
+  mediaMtxReachable: boolean;
+  /** Human readable hint for the UI when something is off. */
+  hint?: string;
+  /** Settings the user can copy: the client never sees the secret. */
+  publish?: { rtmp: string; srt: string; path: string };
+}
+
+export type CastMateActions = {
+  status: { payload: Record<string, never>; response: StatusSnapshot };
+  start: { payload: { path?: string; protocol?: "rtmp" | "srt" }; response: string };
+  stop: { payload: Record<string, never>; response: string };
+  paths: {
+    payload: Record<string, never>;
+    response: { rtmp: string; srt: string; path: string } | null;
+  };
 };
 
 export type CastMateContract = {
   commands: CastMateCommands;
+  actions: CastMateActions;
 };

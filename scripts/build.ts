@@ -4,15 +4,14 @@
  *
  * Emits dist/<id>/:
  *   server/index.js   from src/server.ts
+ *   client/index.js   from src/client/index.tsx (React aliased to the host
+ *                     instance via the UI-Kit shims)
  *   manifest.json     sdkVersion 2
- *
- * S1 has no client bundle yet: the UI ships with S2+ (VOICE_CONTROLS etc.).
- * When it lands, build it with Bun.build (browser target, React aliased to the
- * host instance) and write it to client/index.js.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
+import { buildClient } from "../src/ui/kit/build-client";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf-8")) as {
   name: string;
@@ -57,23 +56,7 @@ async function main(): Promise<void> {
   }
   console.log(`✓ server bundle: ${OUTDIR}/server/index.js`);
 
-  // The host refuses to load a plugin without a client entry, so S1 ships an
-  // empty one. React and @sharkord/ui come from the host at runtime.
-  mkdirSync(join(OUTDIR, "client"), { recursive: true });
-  const client = await Bun.build({
-    entrypoints: ["src/client/index.ts"],
-    outdir: join(OUTDIR, "client"),
-    target: "browser",
-    format: "esm",
-    minify: true,
-    naming: "index.[ext]",
-    external: ["react", "react-dom", "@sharkord/ui", "@sharkord/shared"],
-  });
-  if (!client.success) {
-    console.error("Client build failed:", client.logs);
-    process.exit(1);
-  }
-  console.log(`✓ client bundle: ${OUTDIR}/client/index.js`);
+  await buildClient({ entry: "src/client/index.tsx", outdir: OUTDIR });
 
   const sk = pkg.sharkord ?? {};
   const manifest: Record<string, unknown> = {
@@ -91,4 +74,4 @@ async function main(): Promise<void> {
   console.log(`\n✓ Build complete: ${OUTDIR}/`);
 }
 
-main();
+await main();

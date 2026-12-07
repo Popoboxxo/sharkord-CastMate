@@ -1,0 +1,3 @@
+[test]
+# happy-dom must exist before @testing-library/react is imported anywhere.
+preload = ["./tests/ui/setup.ts"]

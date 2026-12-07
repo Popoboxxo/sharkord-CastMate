@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import {
   analyzeAuthConfig,
+  listActivePaths,
+  patchPathConfig,
   probeMediaMtx,
   resolveMediaMtxConfig,
   type MediaMtxGlobalConfig,
@@ -109,5 +111,75 @@ describe("resolveMediaMtxConfig", () => {
     expect(cfg.publishHost).toBe("obs.example.com");
     expect(cfg.rtmpPort).toBe(11935);
     expect(cfg.apiUrl.startsWith("http")).toBe(true);
+  });
+});
+
+describe("listActivePaths (S2 polling source)", () => {
+  const config = { apiUrl: "http://fake:9997", publishHost: "x", rtmpPort: 1935, srtPort: 8890 };
+
+  it("returns only ready paths whose source is a publisher", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({
+        items: [
+          { name: "live/1-a", ready: true, source: "publisher" },
+          { name: "live/2-b", ready: true, source: null },
+          { name: "live/3-c", ready: false, source: "publisher" },
+        ],
+      })) as unknown as typeof fetch;
+    try {
+      const { paths, error } = await listActivePaths(config);
+      expect(error).toBeUndefined();
+      expect(paths.map((p) => p.name)).toEqual(["live/1-a"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("never throws: an unreachable server is an empty list plus an error", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error("ECONNREFUSED");
+    }) as unknown as typeof fetch;
+    try {
+      const { paths, error } = await listActivePaths(config);
+      expect(paths).toEqual([]);
+      expect(error).toContain("ECONNREFUSED");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("patchPathConfig", () => {
+  const config = { apiUrl: "http://fake:9997", publishHost: "x", rtmpPort: 1935, srtPort: 8890 };
+
+  it("PATCHes one path and reports ok", async () => {
+    const realFetch = globalThis.fetch;
+    let seen: { url: string; method?: string; body?: string } = { url: "" };
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seen = { url: String(input), method: init?.method, body: String(init?.body) };
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      const result = await patchPathConfig(config, "live/1-a", { runOnDemand: false });
+      expect(result).toEqual({ ok: true });
+      expect(seen.url).toBe("http://fake:9997/v3/config/paths/patch/live%2F1-a");
+      expect(seen.method).toBe("PATCH");
+      expect(JSON.parse(seen.body ?? "{}")).toEqual({ runOnDemand: false });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("returns the HTTP status instead of throwing", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("nope", { status: 404 })) as unknown as typeof fetch;
+    try {
+      const result = await patchPathConfig(config, "live/1-a", {});
+      expect(result).toEqual({ ok: false, error: "PATCH live/1-a -> HTTP 404" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
