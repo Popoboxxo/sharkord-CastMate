@@ -39,6 +39,16 @@ export interface Logger {
 }
 
 /**
+ * Redacts credentials from a message before it is logged: MediaMTX ingest
+ * URLs can carry `user:pass@` and `?secret=` style parameters.
+ */
+export function redactLog(message: string): string {
+  return message
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, "$1***@")
+    .replace(/\b(secret|password|pass|token|key)=([^&\s]+)/gi, "$1=***");
+}
+
+/**
  * The slice of the host context the manager touches. Kept structural so the
  * tests do not need the real SDK or mediasoup.
  */
@@ -137,6 +147,33 @@ export class StreamManager {
   }
 
   /**
+   * The voice state of a channel, read through `ctx.voice.getState`.
+   *
+   * Throws exactly like the host when the channel has no live voice runtime
+   * ("Voice runtime not found for channel ID N") - callers that only want to
+   * know whether a runtime is open catch it. Without a `getState` in the
+   * injected voice API (older tests) there is nothing to ask, so an empty
+   * state is returned instead of a fake failure.
+   */
+  voiceState(channelId: number): { externalStreams?: Record<number, unknown> } {
+    if (!this.deps.voice.getState) return {};
+    return this.deps.voice.getState(channelId);
+  }
+
+  /** Logging goes through redactLog: no credential ever reaches the host log. */
+  private info(message: string): void {
+    this.deps.logger.log(redactLog(message));
+  }
+
+  private debug(message: string): void {
+    this.deps.logger.debug(redactLog(message));
+  }
+
+  private error(message: string): void {
+    this.deps.logger.error(redactLog(message));
+  }
+
+  /**
    * Starts polling MediaMTX for path changes. Idempotent: a second call keeps
    * the first timer (CMATE-025's spirit for plugin-side state).
    */
@@ -145,7 +182,7 @@ export class StreamManager {
     this.pollTimer = setInterval(() => void this.pollOnce(), intervalMs);
     // Do not keep the process alive for the poll.
     (this.pollTimer as { unref?: () => void }).unref?.();
-    this.deps.logger.debug(`CastMate: polling MediaMTX every ${intervalMs}ms`);
+    this.debug(`CastMate: polling MediaMTX every ${intervalMs}ms`);
   }
 
   stopPolling(): void {
@@ -164,15 +201,16 @@ export class StreamManager {
     try {
       const { paths, error } = await this.deps.listActivePaths(this.deps.mediaMtx);
       if (error) {
-        this.deps.logger.error(`CastMate: MediaMTX poll failed: ${error}`);
+        this.error(`CastMate: MediaMTX poll failed: ${error}`);
         return;
       }
       const live = new Set(paths.map((p) => p.name));
+      this.debug(`CastMate: MediaMTX reports ${live.size} live path(s)`);
 
       // Paths that went away: tear their bridges down.
       for (const entry of this.deps.registry.listAll()) {
         if (!live.has(entry.path) && this.running.has(entry.path)) {
-          this.deps.logger.log(`CastMate: ingest for ${entry.path} ended, stopping stream`);
+          this.info(`CastMate: ingest for ${entry.path} ended, stopping stream`);
           await this.stopByPath(entry.path, "ingest ended");
         }
       }
@@ -181,11 +219,14 @@ export class StreamManager {
       for (const path of paths) {
         if (this.deps.registry.has(path.name)) continue;
         const registration = await this.deps.findRegistrationByPath(path.name);
-        if (!registration) continue; // not ours
+        if (!registration) {
+          this.debug(`CastMate: live path ${path.name} has no registration, ignored`);
+          continue;
+        }
         await this.startForPath(path.name, registration.userId, "auto");
       }
     } catch (err) {
-      this.deps.logger.error(`CastMate: poll error: ${describe(err)}`);
+      this.error(`CastMate: poll error: ${describe(err)}`);
     } finally {
       this.polling = false;
     }
@@ -230,13 +271,14 @@ export class StreamManager {
     try {
       await this.deps.voice.createWebRtcTransport(targetChannel);
     } catch (err) {
-      this.deps.logger.debug(`CastMate: no voice runtime for channel ${targetChannel}: ${describe(err)}`);
+      this.debug(`CastMate: no voice runtime for channel ${targetChannel}: ${describe(err)}`);
       return {
         ok: false,
         reason: "no-voice",
         message: "No voice channel is open here - join the voice channel first, then start the stream.",
       };
     }
+    this.debug(`CastMate: voice runtime open for channel ${targetChannel}, bridging ${path}`);
 
     const startedAt = (this.deps.now ?? Date.now)();
     const entry: StreamEntry = {
@@ -278,7 +320,7 @@ export class StreamManager {
       });
       running.stream = stream;
       const updated = this.deps.registry.update(path, { streamId: stream.streamId, processId: running.ffmpeg?.pid });
-      this.deps.logger.log(
+      this.info(
         `CastMate: ${trigger} stream started for ${path} in channel ${targetChannel} (stream ${stream.streamId})`,
       );
       return {
@@ -287,7 +329,7 @@ export class StreamManager {
         message: `Stream for ${path} is live in your voice channel.`,
       };
     } catch (err) {
-      this.deps.logger.error(`CastMate: could not start stream for ${path}: ${describe(err)}`);
+      this.error(`CastMate: could not start stream for ${path}: ${describe(err)}`);
       await this.stopByPath(path, "start failed");
       return { ok: false, reason: "bridge", message: `Stream could not be started: ${describe(err)}` };
     }
@@ -313,6 +355,7 @@ export class StreamManager {
     try {
       router = this.deps.voice.getRouter(channelId);
     } catch (err) {
+      this.debug(`CastMate: no channel router for channel ${channelId}: ${describe(err)}`);
       return { ok: false, message: `No voice runtime for this channel (${describe(err)}).` };
     }
 
@@ -365,7 +408,7 @@ export class StreamManager {
     void bridge.handle.exited.then((code) => {
       if (this.closed) return;
       if (code !== 0 && this.deps.registry.has(path)) {
-        this.deps.logger.error(`CastMate: ffmpeg for ${path} exited with ${code}`);
+        this.error(`CastMate: ffmpeg for ${path} exited with ${code}`);
         void this.stopByPath(path, "ffmpeg exited");
       }
     });
@@ -382,21 +425,21 @@ export class StreamManager {
     try {
       if (running?.ffmpeg) await running.ffmpeg.stop();
     } catch (err) {
-      this.deps.logger.error(`CastMate: ffmpeg stop failed for ${path}: ${describe(err)}`);
+      this.error(`CastMate: ffmpeg stop failed for ${path}: ${describe(err)}`);
     }
     try {
       running?.stream?.remove();
     } catch (err) {
-      this.deps.logger.error(`CastMate: stream remove failed for ${path}: ${describe(err)}`);
+      this.error(`CastMate: stream remove failed for ${path}: ${describe(err)}`);
     }
     try {
       running?.video?.close();
       running?.audio?.close();
       running?.plain?.close();
     } catch (err) {
-      this.deps.logger.error(`CastMate: media close failed for ${path}: ${describe(err)}`);
+      this.error(`CastMate: media close failed for ${path}: ${describe(err)}`);
     }
-    this.deps.logger.log(`CastMate: stream stopped for ${path} (${reason})`);
+    this.info(`CastMate: stream stopped for ${path} (${reason})`);
     return true;
   }
 
@@ -416,7 +459,7 @@ export class StreamManager {
 
   /** voice:runtime_initialized - nothing to start eagerly; log for ops. */
   onRuntimeInitialized(channelId: number): void {
-    this.deps.logger.debug(`CastMate: voice runtime ready for channel ${channelId}`);
+    this.debug(`CastMate: voice runtime ready for channel ${channelId}`);
   }
 
   /** onUnload: kill ffmpeg, close producers/transports/streams, stop polling. */

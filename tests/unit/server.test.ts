@@ -151,6 +151,26 @@ describe("onLoad", () => {
     expect(events).toContain("voice:runtime_closed");
   });
 
+  it("status answers an idle voice runtime as a state, not a throw (channel listed, no runtime)", async () => {
+    // A joined voice channel without a runtime: channels.list() returns it,
+    // voice.getState throws exactly like the host does.
+    const { ctx, actions } = mockContext();
+    ctx.channels.list = async () => [{ id: 1 }] as never;
+    ctx.voice.getState = (channelId: number) => {
+      throw new Error(`Voice runtime not found for channel ID ${channelId}`);
+    };
+    await onLoad(ctx as never);
+    const status = actions.find((a) => a.name === "status")!;
+    const answer = (await status.executes({ userId: 1 }, undefined as never)) as {
+      channelId?: number;
+      voiceReady: boolean;
+      hint?: string;
+    };
+    expect(answer.channelId).toBeUndefined();
+    expect(answer.voiceReady).toBe(false);
+    expect(answer.hint).toContain("voice channel");
+  });
+
   it("writes the ingest config with registered paths only (CMATE-027)", async () => {
     const { ctx, registered } = mockContext();
     await onLoad(ctx as never);

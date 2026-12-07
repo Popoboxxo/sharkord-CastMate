@@ -259,6 +259,26 @@ describe("StreamManager.pollOnce", () => {
     expect(errors.join("\n")).toContain("connection refused");
   });
 
+  it("redacts credentials before they reach the logger", async () => {
+    const errors: string[] = [];
+    const { manager } = makeManager({
+      listActivePaths: async () => ({
+        paths: [],
+        error: "GET http://user:pass@mediamtx:9997/v3/paths/list?secret=abc123 failed",
+      }),
+      logger: {
+        log: () => {},
+        debug: () => {},
+        error: (m) => errors.push(String(m)),
+      },
+    });
+    await manager.pollOnce();
+    const text = errors.join("\n");
+    expect(text).not.toContain("user:pass");
+    expect(text).not.toContain("abc123");
+    expect(text).toContain("***@");
+  });
+
   it("does not overlap two polls", async () => {
     let calls = 0;
     const { manager } = makeManager({

@@ -172,6 +172,12 @@ export interface StatusSnapshot {
   mediaMtxReachable: boolean;
   /** Human readable hint for the UI when something is off. */
   hint?: string;
+  /**
+   * Whether the caller's voice channel has a live voice runtime. `false`
+   * (with a `channelId` set) means: the user is in a channel, but no voice
+   * session is active there - the stream cannot bridge yet.
+   */
+  voiceReady: boolean;
   /** Settings the user can copy: the client never sees the secret. */
   publish?: { rtmp: string; srt: string; path: string };
 }

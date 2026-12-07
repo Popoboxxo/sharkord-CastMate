@@ -34,6 +34,11 @@ async function deps(overrides: Partial<ActionDeps> = {}): Promise<ActionDeps> {
       }),
       createStream: () => ({ streamId: 1, remove: () => {} }),
       getListenInfo: () => ({ ip: "127.0.0.1", announcedAddress: undefined }),
+      // A live voice runtime is the exception: getState throws otherwise.
+      getState: (channelId: number) => {
+        if (channelId === 99) throw new Error(`Voice runtime not found for channel ID ${channelId}`);
+        return { users: [], externalStreams: {}, activeSince: null };
+      },
     },
     spawn: () => ({ pid: 1, kill: () => {}, exited: Promise.resolve(0), stderr: null }),
     channelIdForUser: async () => undefined,
@@ -70,11 +75,38 @@ describe("buildStatus", () => {
   it("hints at the missing voice channel and lists nothing", async () => {
     const status = await buildStatus(await deps(), 1);
     expect(status.channelId).toBeUndefined();
+    expect(status.voiceReady).toBe(false);
     expect(status.activeStreams).toBe(0);
     expect(status.maxStreams).toBe(6);
     expect(status.streams).toEqual([]);
     expect(status.own).toBeNull();
     expect(status.hint).toContain("voice channel");
+  });
+
+  it("reports an idle voice runtime as a state, not an error (channel present, no runtime)", async () => {
+    const debug: string[] = [];
+    const errors: string[] = [];
+    const d = await deps({
+      channelIdForUser: async () => 99,
+      logger: {
+        log: () => {},
+        debug: (m) => debug.push(String(m)),
+        error: (m) => errors.push(String(m)),
+      },
+    });
+    const status = await buildStatus(d, 1);
+    expect(status.channelId).toBe(99);
+    expect(status.voiceReady).toBe(false);
+    expect(status.hint).toContain("idle");
+    // The expected condition is a debug line; it must never be an error.
+    expect(errors).toEqual([]);
+    expect(debug.join("\n")).toContain("no voice runtime for channel 99");
+  });
+
+  it("reports voiceReady when the channel has a live runtime", async () => {
+    const status = await buildStatus(await deps({ channelIdForUser: async () => 10 }), 1);
+    expect(status.voiceReady).toBe(true);
+    expect(status.hint).toBeUndefined();
   });
 
   it("hints at MediaMTX when the ingest sidecar is unreachable", async () => {

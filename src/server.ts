@@ -224,7 +224,16 @@ export async function createRuntime(
 
   const channelIdForUser = async (userId: number): Promise<number | undefined> => {
     for (const channel of await ctx.channels.list()) {
-      const state = ctx.voice.getState(channel.id);
+      let state: { users: Array<{ userId: number }> };
+      try {
+        state = ctx.voice.getState(channel.id);
+      } catch {
+        // The channel is listed but has no live voice runtime: nobody can be
+        // in voice there, and the host throws for the state read. That is an
+        // expected condition (the `status` action reports it as voiceReady
+        // false), so it is skipped quietly instead of failing the lookup.
+        continue;
+      }
       if (state.users.some((u) => u.userId === userId)) return channel.id;
     }
     return undefined;
@@ -251,6 +260,7 @@ export async function createRuntime(
   const actionDeps: ActionDeps = {
     manager,
     mediaMtx,
+    logger: ctx.logger,
     channelIdForUser,
     pathForUser: async (userId) => {
       const store = await loadStore(ctx.dataPath);

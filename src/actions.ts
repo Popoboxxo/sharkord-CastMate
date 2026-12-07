@@ -14,8 +14,13 @@
  */
 
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
-import type { StreamManager } from "./stream-manager";
+import type { Logger, StreamManager } from "./stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "./types";
+
+/** One line for a caught error: message only, never a stack or payload. */
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 /** Everything the actions need, injected so tests skip the host. */
 export interface ActionDeps {
@@ -29,6 +34,26 @@ export interface ActionDeps {
   displayName: (userId: number) => Promise<string>;
   /** MediaMTX reachability, never throws. */
   isMediaMtxReachable: () => Promise<boolean>;
+  /** Plugin logger; optional so tests can omit it. */
+  logger?: Logger;
+}
+
+/**
+ * Answers whether the channel has a live voice runtime.
+ *
+ * The host only knows that at call time: a channel can be joined without any
+ * runtime, and `ctx.voice.getState` throws "Voice runtime not found for
+ * channel ID N" in exactly that case. Probing it here keeps the failure a
+ * state in the answer instead of an error in the log.
+ */
+async function voiceRuntimeOpen(deps: ActionDeps, channelId: number): Promise<boolean> {
+  try {
+    deps.manager.voiceState(channelId);
+    return true;
+  } catch (err) {
+    deps.logger?.debug(`CastMate: no voice runtime for channel ${channelId}: ${describe(err)}`);
+    return false;
+  }
 }
 
 /** status action: everything the three slots render, no secret inside. */
@@ -38,6 +63,10 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   const registry = deps.manager.registry;
   const ownEntry = registry.ownerStream(userId);
   const reachable = await deps.isMediaMtxReachable();
+
+  // A voice channel without a runtime is an expected state, not an error:
+  // the user is in a channel but no voice session is active there.
+  const voiceReady = channelId === undefined ? false : await voiceRuntimeOpen(deps, channelId);
 
   const streams = channelId
     ? await Promise.all(
@@ -56,6 +85,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
 
   const snapshot: StatusSnapshot = {
     channelId,
+    voiceReady,
     activeStreams: channelId ? registry.countForChannel(channelId) : 0,
     maxStreams: registry.maxStreams(),
     own: ownEntry ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol } : null,
@@ -71,6 +101,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
     };
   }
   if (!channelId) snapshot.hint = "Join a voice channel to stream or watch.";
+  else if (!voiceReady) snapshot.hint = "Voice in this channel is idle - start a voice session to go live.";
   else if (!reachable) snapshot.hint = "MediaMTX is not reachable - the ingest sidecar may be down.";
   return snapshot;
 }

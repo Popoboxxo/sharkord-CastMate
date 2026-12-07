@@ -46,6 +46,8 @@ export interface StatusSnapshot {
   }>;
   mediaMtxReachable: boolean;
   hint?: string;
+  /** See StatusSnapshot.voiceReady: channel joined but runtime idle. */
+  voiceReady?: boolean;
   publish?: { rtmp: string; srt: string; path: string };
 }
 

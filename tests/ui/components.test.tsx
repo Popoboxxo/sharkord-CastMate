@@ -24,6 +24,7 @@ const STATUS: StatusSnapshot = {
     { path: "live/2-bob", userId: 2, displayName: "Bob", protocol: "rtmp", startedAt: 1, viewers: 3 },
   ],
   mediaMtxReachable: true,
+  voiceReady: true,
   publish: {
     path: "/live/1-alice",
     rtmp: "rtmp://stream.local:1935/live/1-alice",
