@@ -28,7 +28,7 @@ Du baust Release-Artifacts, erstellst GitHub Releases und verwaltest die Version
 ## Projektkontext
 
 <!-- PROJEKTSPEZIFISCH -->
-sharkord-CastMate ist ein Sharkord-Plugin (SDK 0.0.18) das lizenzfreies Screen- & Audio-Sharing für autorisierte Sharkord-User ermöglicht. Kernkomponente ist MediaMTX (bluenviron/mediamtx:1.12.2) als selbst-gehosteter RTSP/RTMP/SRT/WebRTC-Relay-Server. User können via OBS (SRT/RTMP) auf ihren persönlichen Stream-Pfad publishen. Andere berechtigte User können diese Streams per WebRTC/WHEP im Browser konsumieren. NAT-Traversal erfolgt über CoTURN. Inspiration und Basis-Infrastruktur stammt von Florian Schumann (florian.schumann@mailbox.org) — Credits müssen im Projekt sichtbar sein. Auth: SHA256-gehashte Credentials, pfadbasiert (jeder User bekommt eigenen Pfad). Kein proprietäres Streaming-Protokoll, alles open-source & lizenzfrei.
+sharkord-CastMate ist ein Sharkord-Plugin (Plugin-SDK 2, Sharkord v0.0.33) das lizenzfreies Screen- & Audio-Sharing für autorisierte Sharkord-User ermöglicht. Kernkomponente ist MediaMTX (bluenviron/mediamtx:1.12.2) als selbst-gehosteter RTSP/RTMP/SRT/WebRTC-Relay-Server. User können via OBS (SRT/RTMP) auf ihren persönlichen Stream-Pfad publishen. Andere berechtigte User können diese Streams per WebRTC/WHEP im Browser konsumieren. NAT-Traversal erfolgt über CoTURN. Inspiration und Basis-Infrastruktur stammt von Florian Schumann (florian.schumann@mailbox.org) — Credits müssen im Projekt sichtbar sein. Auth: pfadbasierte Credentials (Hash vs. Klartext haengt am Ingest-Weg, siehe D7 in docs/REQUIREMENTS.md) (jeder User bekommt eigenen Pfad). Kein proprietäres Streaming-Protokoll, alles open-source & lizenzfrei.
 
 ---
 
