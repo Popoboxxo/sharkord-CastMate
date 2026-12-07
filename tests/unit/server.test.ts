@@ -65,6 +65,7 @@ export function mockContext(dataPath = makeTempDataPath()) {
     },
     channels: { list: async () => [] },
     users: { get: async (id: number) => ({ id, name: `User ${id}` }) },
+    ui: { enable: () => {}, disable: () => {} },
     permissions: { userCan: async (_id: number, _p: Permission) => true },
     voice: {
       getState: () => ({ users: [], externalStreams: {}, activeSince: null }),

@@ -279,6 +279,11 @@ export async function createRuntime(
 }
 
 export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void> {
+  // The host publishes a plugin's UI only when the plugin asks for it: this call
+  // fills pluginsWithUi, and GET /plugin-components filters on that set. Without
+  // it the client never fetches our bundle and the whole UI is dead weight.
+  ctx.ui.enable();
+
   const deps = createDeps(ctx);
   registerCommands(ctx, deps);
 
