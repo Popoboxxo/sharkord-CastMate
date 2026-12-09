@@ -130,6 +130,59 @@ describe("buildStatus", () => {
     expect(status.streams[0]?.displayName).toBe("User 2");
     expect(status.streams[0]?.protocol).toBe("rtmp");
   });
+
+  it("never shows a stream as live that MediaMTX does not report (same truth as start)", async () => {
+    const d = await deps({
+      channelIdForUser: async () => 10,
+      listActivePaths: async () => ({ paths: [] }),
+    });
+    d.manager.registry.add({
+      path: "live/1-a",
+      userId: 1,
+      channelId: 10,
+      protocol: "rtmp",
+      startedAt: 5,
+    });
+    const status = await buildStatus(d, 1);
+    expect(status.own).toBeNull();
+    expect(status.activeStreams).toBe(0);
+    expect(status.streams).toEqual([]);
+    expect(status.hint).toContain("not connected");
+  });
+
+  it("shows the stream as live once MediaMTX reports the path", async () => {
+    const d = await deps({
+      channelIdForUser: async () => 10,
+      listActivePaths: async () => ({ paths: [{ name: "live/1-a" }] }),
+    });
+    d.manager.registry.add({
+      path: "live/1-a",
+      userId: 1,
+      channelId: 10,
+      protocol: "rtmp",
+      startedAt: 5,
+    });
+    const status = await buildStatus(d, 1);
+    expect(status.own?.path).toBe("live/1-a");
+    expect(status.activeStreams).toBe(1);
+    expect(status.hint).toBeUndefined();
+  });
+
+  it("keeps the registry view when MediaMTX is unreachable (nothing to compare)", async () => {
+    const d = await deps({
+      channelIdForUser: async () => 10,
+      listActivePaths: async () => ({ paths: [], error: "connection refused" }),
+    });
+    d.manager.registry.add({
+      path: "live/1-a",
+      userId: 1,
+      channelId: 10,
+      protocol: "rtmp",
+      startedAt: 5,
+    });
+    const status = await buildStatus(d, 1);
+    expect(status.own?.path).toBe("live/1-a");
+  });
 });
 
 describe("startStream / stopStream", () => {
@@ -141,6 +194,13 @@ describe("startStream / stopStream", () => {
     const d = await deps({ pathForUser: async () => "live/1-a" });
     const answer = await startStream(d, 1);
     expect(answer).toContain("voice channel");
+    expect(d.manager.registry.has("live/1-a")).toBe(false);
+  });
+
+  it("start without an OBS ingest answers with the OBS URL instead of going live", async () => {
+    const d = await deps({ pathForUser: async () => "live/1-a", channelIdForUser: async () => 10 });
+    const answer = await startStream(d, 1);
+    expect(answer).toContain("rtmp://stream.local:1935/live/1-a");
     expect(d.manager.registry.has("live/1-a")).toBe(false);
   });
 

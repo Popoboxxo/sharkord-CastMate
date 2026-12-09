@@ -27,7 +27,7 @@ import {
 } from "./commands";
 import { writeIngestConfig } from "./ingest-config";
 import { resolveMediaMtxConfig } from "./platform";
-import { listActivePaths } from "./platform";
+import { listActivePaths, patchPathConfig } from "./platform";
 import { loadStore } from "./store";
 import { StreamRegistry } from "./stream-registry";
 import { StreamManager, type StreamManagerDeps } from "./stream-manager";
@@ -245,6 +245,7 @@ export async function createRuntime(
     mediaMtx,
     registry,
     listActivePaths,
+    patchPathConfig,
     findRegistrationByPath: async (path) => {
       const store = await loadStore(ctx.dataPath);
       const reg = Object.values(store.users).find((r) => r.path === path);
@@ -268,9 +269,10 @@ export async function createRuntime(
     },
     displayName: async (userId) => (await ctx.users.get(userId))?.name ?? `user ${userId}`,
     isMediaMtxReachable: async () => {
-      const { paths, error } = await listActivePaths(mediaMtx);
-      return error === undefined && paths.length >= 0;
+      const { error } = await listActivePaths(mediaMtx);
+      return error === undefined;
     },
+    listActivePaths: () => listActivePaths(mediaMtx),
   };
 
   const unsubscribers: Array<() => void> = [];

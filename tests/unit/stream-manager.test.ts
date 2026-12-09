@@ -119,7 +119,7 @@ function makeManager(overrides: Partial<StreamManagerDeps> = {}) {
 
 describe("StreamManager.startForPath", () => {
   it("starts a stream: ffmpeg spawned with -c copy, voice stream created, registry filled", async () => {
-    const { manager, registry, media } = makeManager();
+    const { manager, registry, media } = makeManager({ listActivePaths: async () => ({ paths: [{ name: "live/1-a", source: "publisher" }] }) });
     const result = await manager.startForPath("live/1-a", 1, "manual");
     expect(result.ok).toBe(true);
     expect(registry.has("live/1-a")).toBe(true);
@@ -128,6 +128,79 @@ describe("StreamManager.startForPath", () => {
     expect(media.spawnCalls.length).toBe(1);
     expect(media.spawnCalls[0]).toContain("-c");
     expect(media.spawnCalls[0]![media.spawnCalls[0]!.indexOf("-c") + 1]).toBe("copy");
+  });
+
+  it("without a MediaMTX path claims nothing live and names the OBS URL and key", async () => {
+    const { manager, registry, media } = makeManager({ listActivePaths: async () => ({ paths: [] }) });
+    const result = await manager.startForPath("live/1-a", 1, "manual");
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("not-live");
+      expect(result.message).toContain("no live ingest");
+      expect(result.message).toContain("rtmp://host:1935/live/1-a");
+      expect(result.message).toContain("stream key: /live/1-a");
+      expect(result.message).toContain("Connect OBS");
+    }
+    // Nothing bridged, nothing registered: no optimistic state.
+    expect(registry.has("live/1-a")).toBe(false);
+    expect(media.spawnCalls.length).toBe(0);
+  });
+
+  it("a path that goes away stops being live: the next start refuses again", async () => {
+    let active = ["live/1-a"];
+    const { manager } = makeManager({
+      listActivePaths: async () => ({ paths: active.map((name) => ({ name, source: "publisher" })) }),
+    });
+    expect((await manager.startForPath("live/1-a", 1, "manual")).ok).toBe(true);
+    await manager.stopByPath("live/1-a");
+    active = [];
+    const second = await manager.startForPath("live/1-a", 1, "manual");
+    expect(second.ok).toBe(false);
+    if (!second.ok) expect(second.reason).toBe("not-live");
+  });
+
+  it("a failing MediaMTX API is reported as unverifiable, not as live", async () => {
+    const { manager, registry } = makeManager({
+      listActivePaths: async () => ({ paths: [], error: "connection refused" }),
+    });
+    const result = await manager.startForPath("live/1-a", 1, "manual");
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("not-live");
+      expect(result.message).toContain("connection refused");
+      expect(result.message).toContain("rtmp://host:1935/live/1-a");
+    }
+    expect(registry.has("live/1-a")).toBe(false);
+  });
+
+  it("PATCHes the path as publisher when it is missing and starts once it is live", async () => {
+    let patched = false;
+    const patches: Array<{ path: string; values: Record<string, unknown> }> = [];
+    const { manager } = makeManager({
+      listActivePaths: async () => (patched ? { paths: [{ name: "live/1-a", source: "publisher" }] } : { paths: [] }),
+      patchPathConfig: async (_cfg, path, values) => {
+        patches.push({ path, values });
+        patched = true;
+        return { ok: true };
+      },
+    });
+    const result = await manager.startForPath("live/1-a", 1, "manual");
+    expect(result.ok).toBe(true);
+    expect(patches).toEqual([{ path: "live/1-a", values: { source: "publisher" } }]);
+  });
+
+  it("reports a failed PATCH with its error instead of assuming the path exists", async () => {
+    const { manager, registry } = makeManager({
+      listActivePaths: async () => ({ paths: [] }),
+      patchPathConfig: async () => ({ ok: false, error: "PATCH live/1-a -> HTTP 500" }),
+    });
+    const result = await manager.startForPath("live/1-a", 1, "manual");
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toBe("not-live");
+      expect(result.message).toContain("HTTP 500");
+    }
+    expect(registry.has("live/1-a")).toBe(false);
   });
 
   it("without a voice channel answers with a message instead of throwing (CMATE-016)", async () => {
@@ -142,7 +215,10 @@ describe("StreamManager.startForPath", () => {
   });
 
   it("treats a throwing createWebRtcTransport as a normal condition (CMATE-017/018)", async () => {
-    const { manager, registry } = makeManager({ channelIdForUser: async () => 99 });
+    const { manager, registry } = makeManager({
+      channelIdForUser: async () => 99,
+      listActivePaths: async () => ({ paths: [{ name: "live/1-a", source: "publisher" }] }),
+    });
     const result = await manager.startForPath("live/1-a", 1, "manual");
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("no-voice");
@@ -150,7 +226,15 @@ describe("StreamManager.startForPath", () => {
   });
 
   it("enforces the per-channel limit (CMATE-015)", async () => {
-    const { manager, registry } = makeManager({ maxStreams: () => 1 });
+    const { manager, registry } = makeManager({
+      maxStreams: () => 1,
+      listActivePaths: async () => ({
+        paths: [
+          { name: "live/1-a", source: "publisher" },
+          { name: "live/2-b", source: "publisher" },
+        ],
+      }),
+    });
     expect((await manager.startForPath("live/1-a", 1, "manual")).ok).toBe(true);
     const second = await manager.startForPath("live/2-b", 2, "manual");
     expect(second.ok).toBe(false);
@@ -162,7 +246,14 @@ describe("StreamManager.startForPath", () => {
   });
 
   it("refuses a second stream for the same user", async () => {
-    const { manager } = makeManager();
+    const { manager } = makeManager({
+      listActivePaths: async () => ({
+        paths: [
+          { name: "live/1-a", source: "publisher" },
+          { name: "live/1-b", source: "publisher" },
+        ],
+      }),
+    });
     expect((await manager.startForPath("live/1-a", 1, "manual")).ok).toBe(true);
     const second = await manager.startForPath("live/1-b", 1, "manual");
     expect(second.ok).toBe(false);
@@ -171,15 +262,26 @@ describe("StreamManager.startForPath", () => {
 
   it("is isolated per channel: another channel can still start", async () => {
     const { voice } = fakeVoice({ hasRuntime: new Set([10, 20]) });
-    const { manager } = makeManager({ voice, maxStreams: () => 1 });
+    const { manager } = makeManager({
+      voice,
+      maxStreams: () => 1,
+      listActivePaths: async () => ({
+        paths: [
+          { name: "live/1-a", source: "publisher" },
+          { name: "live/2-b", source: "publisher" },
+        ],
+      }),
+    });
     expect((await manager.startForPath("live/1-a", 1, "manual", 10)).ok).toBe(true);
     expect((await manager.startForPath("live/2-b", 2, "manual", 20)).ok).toBe(true);
   });
 });
 
 describe("StreamManager.stop", () => {
+  const live = { listActivePaths: async () => ({ paths: [{ name: "live/1-a", source: "publisher" }, { name: "live/2-b", source: "publisher" }] }) };
+
   it("stopByPath closes stream, producers and transport and clears the registry", async () => {
-    const { manager, registry, media } = makeManager();
+    const { manager, registry, media } = makeManager(live);
     await manager.startForPath("live/1-a", 1, "manual");
     expect(await manager.stopByPath("live/1-a")).toBe(true);
     expect(registry.has("live/1-a")).toBe(false);
@@ -188,7 +290,7 @@ describe("StreamManager.stop", () => {
   });
 
   it("stopForUser finds the caller's stream", async () => {
-    const { manager } = makeManager();
+    const { manager } = makeManager(live);
     await manager.startForPath("live/1-a", 1, "manual");
     expect(await manager.stopForUser(1)).toBe(true);
     expect(await manager.stopForUser(1)).toBe(false);
@@ -196,7 +298,7 @@ describe("StreamManager.stop", () => {
 
   it("onRuntimeClosed tears down every stream of that channel only", async () => {
     const { voice } = fakeVoice({ hasRuntime: new Set([10, 20]) });
-    const { manager, registry } = makeManager({ voice });
+    const { manager, registry } = makeManager({ voice, ...live });
     await manager.startForPath("live/1-a", 1, "manual", 10);
     await manager.startForPath("live/2-b", 2, "manual", 20);
     expect(await manager.onRuntimeClosed(10)).toBe(1);
@@ -205,7 +307,7 @@ describe("StreamManager.stop", () => {
   });
 
   it("shutdown removes everything and stops polling", async () => {
-    const { manager, registry } = makeManager();
+    const { manager, registry } = makeManager(live);
     await manager.startForPath("live/1-a", 1, "manual");
     manager.startPolling(60_000);
     await manager.shutdown();

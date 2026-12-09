@@ -25,6 +25,7 @@
  */
 
 import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from "./bridge";
+import { displayPath, rtmpUrl, srtUrl } from "./paths";
 import { StreamRegistry } from "./stream-registry";
 import type { MediaMtxConfig, StreamEntry } from "./types";
 
@@ -64,6 +65,16 @@ export interface StreamManagerDeps {
   }>;
   /** Resolves a registration by path, to map ingest paths to users. */
   findRegistrationByPath: (path: string) => Promise<{ userId: number; secretHash: string | null } | undefined>;
+  /**
+   * PATCHes one MediaMTX path config (platform.patchPathConfig). When set, a
+   * start first ensures the path exists as a publisher path and checks the
+   * answer; when absent (tests without MediaMTX) the step is skipped.
+   */
+  patchPathConfig?: (
+    config: MediaMtxConfig,
+    pathName: string,
+    values: Record<string, unknown>,
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
   /** Host voice API (ctx.voice), structural. */
   voice: VoiceApi;
   /** Starts ffmpeg; injectable so tests assert the args without a process. */
@@ -122,7 +133,11 @@ export interface ProducerLike {
 /** Result of a start attempt: a message for the user, never a throw. */
 export type StartResult =
   | { ok: true; entry: StreamEntry; message: string }
-  | { ok: false; reason: "no-voice" | "limit" | "duplicate" | "unknown-path" | "bridge" | "media"; message: string };
+  | {
+      ok: false;
+      reason: "no-voice" | "limit" | "duplicate" | "unknown-path" | "bridge" | "media" | "not-live";
+      message: string;
+    };
 
 /** Internal per-stream bridge state: handle + producers + transPort. */
 interface RunningBridge {
@@ -267,6 +282,20 @@ export class StreamManager {
       };
     }
 
+    // Honesty gate: a bridge is only started for a path MediaMTX reports as a
+    // live publisher. The registry alone is never evidence - without an OBS
+    // ingest there is nothing to bridge, and claiming live would be a lie.
+    const ingest = await this.checkIngest(path);
+    if (!ingest.live) {
+      // The path may simply be unknown to MediaMTX yet: create/repair it as a
+      // publisher path via the API, check that answer, then ask again. A
+      // still-idle path answers with the exact OBS settings, never success.
+      const prepared = await this.ensurePath(path);
+      if (!prepared.ok) return { ok: false, reason: "not-live", message: prepared.message };
+      const recheck = await this.checkIngest(path);
+      if (!recheck.live) return { ok: false, reason: "not-live", message: recheck.message };
+    }
+
     // CMATE-017/018: without a runtime this throws; treat it as a condition.
     try {
       await this.deps.voice.createWebRtcTransport(targetChannel);
@@ -338,6 +367,57 @@ export class StreamManager {
   /** Optional hook the host context provides: channel of a user. */
   private get channelIdForUserHook(): ((userId: number) => Promise<number | undefined>) | undefined {
     return this.deps.channelIdForUser;
+  }
+
+  /**
+   * Asks MediaMTX whether the path is really live before anything is bridged.
+   *
+   * Not live (no publisher / path missing / API error) answers with the exact
+   * OBS settings the user needs, read from the config - never a silent
+   * success. An API error is reported as such: the path state is unknown, which
+   * is not the same as live.
+   */
+  async checkIngest(
+    path: string,
+  ): Promise<{ live: true } | { live: false; message: string }> {
+    const config = this.deps.mediaMtx;
+    const rtmp = rtmpUrl(config.publishHost, config.rtmpPort, path);
+    const srt = srtUrl(config.publishHost, config.srtPort, path);
+    const obsHint = [
+      `CastMate: MediaMTX reports no live ingest for ${displayPath(path)} - nothing to stream yet.`,
+      `Connect OBS first (RTMP server: ${rtmp}, stream key: ${displayPath(path)}).`,
+      `SRT alternative: ${srt}`,
+    ].join("\n");
+
+    const { paths, error } = await this.deps.listActivePaths(config);
+    if (error) {
+      return {
+        live: false,
+        message: `CastMate: MediaMTX is not reachable (${error}) - cannot verify ${displayPath(path)}. ${obsHint}`,
+      };
+    }
+    const found = paths.find((p) => p.name === path);
+    if (!found) return { live: false, message: obsHint };
+    return { live: true };
+  }
+
+  /**
+   * Makes sure MediaMTX knows the path as a publisher path before OBS is asked
+   * to connect. The PATCH answer is checked, never assumed: a failed patch is
+   * reported with its error instead of pretending the path is ready.
+   */
+  private async ensurePath(path: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    const patch = this.deps.patchPathConfig;
+    if (!patch) return { ok: true };
+    const result = await patch(this.deps.mediaMtx, path, { source: "publisher" });
+    if (!result.ok) {
+      this.error(`CastMate: could not prepare MediaMTX path ${path}: ${result.error}`);
+      return {
+        ok: false,
+        message: `CastMate: MediaMTX could not prepare path ${displayPath(path)} (${result.error}). Check the MediaMTX API and its path configuration.`,
+      };
+    }
+    return { ok: true };
   }
 
   /**

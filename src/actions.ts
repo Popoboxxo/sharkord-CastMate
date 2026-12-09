@@ -34,6 +34,11 @@ export interface ActionDeps {
   displayName: (userId: number) => Promise<string>;
   /** MediaMTX reachability, never throws. */
   isMediaMtxReachable: () => Promise<boolean>;
+  /**
+   * Live paths from MediaMTX (/v3/paths/list). When set, the status answer is
+   * filtered by it: the registry alone is never evidence that a stream is live.
+   */
+  listActivePaths?: () => Promise<{ paths: Array<{ name: string }>; error?: string }>;
   /** Plugin logger; optional so tests can omit it. */
   logger?: Logger;
 }
@@ -64,31 +69,46 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   const ownEntry = registry.ownerStream(userId);
   const reachable = await deps.isMediaMtxReachable();
 
+  // Same truth source as the start command: /v3/paths/list. Only a path
+  // MediaMTX reports live may be shown as live - a bridge can outlive its
+  // ingest by one poll interval, and the badge must not be optimistic.
+  // Without the probe (or with MediaMTX unreachable) the registry is all we
+  // know, so it is shown unchanged.
+  const active = deps.listActivePaths ? await deps.listActivePaths() : undefined;
+  const livePaths = active && !active.error ? new Set(active.paths.map((p) => p.name)) : undefined;
+
   // A voice channel without a runtime is an expected state, not an error:
   // the user is in a channel but no voice session is active there.
   const voiceReady = channelId === undefined ? false : voiceRuntimeOpen(deps, channelId);
 
   const streams = channelId
-    ? await Promise.all(
-        registry.listChannel(channelId).map(async (entry) => ({
-          path: entry.path,
-          userId: entry.userId,
-          displayName: await deps.displayName(entry.userId),
-          protocol: entry.protocol,
-          startedAt: entry.startedAt,
-          // MediaMTX readers count is the real viewer number; the registry
-          // does not track it, so 0 until the next poll fills it.
-          viewers: 0,
-        })),
-      )
+    ? (
+        await Promise.all(
+          registry.listChannel(channelId).map(async (entry) => ({
+            path: entry.path,
+            userId: entry.userId,
+            displayName: await deps.displayName(entry.userId),
+            protocol: entry.protocol,
+            startedAt: entry.startedAt,
+            // MediaMTX readers count is the real viewer number; the registry
+            // does not track it, so 0 until the next poll fills it.
+            viewers: 0,
+          })),
+        )
+      ).filter((stream) => !livePaths || livePaths.has(stream.path))
     : [];
+
+  const ownLive = ownEntry !== undefined && (!livePaths || livePaths.has(ownEntry.path));
 
   const snapshot: StatusSnapshot = {
     channelId,
     voiceReady,
-    activeStreams: channelId ? registry.countForChannel(channelId) : 0,
+    activeStreams: streams.length,
     maxStreams: registry.maxStreams(),
-    own: ownEntry ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol } : null,
+    own:
+      ownEntry && ownLive
+        ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol }
+        : null,
     streams,
     mediaMtxReachable: reachable,
   };
@@ -103,6 +123,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   if (!channelId) snapshot.hint = "Join a voice channel to stream or watch.";
   else if (!voiceReady) snapshot.hint = "Voice in this channel is idle - start a voice session to go live.";
   else if (!reachable) snapshot.hint = "MediaMTX is not reachable - the ingest sidecar may be down.";
+  else if (ownEntry && !ownLive) snapshot.hint = "Your OBS ingest is not connected - MediaMTX reports no live path.";
   return snapshot;
 }
 
