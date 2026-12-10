@@ -26,6 +26,7 @@
 
 import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from "./bridge";
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
+import type { PresenceBook, PresenceStats } from "./presence";
 import { StreamRegistry } from "./stream-registry";
 import type { MediaMtxConfig, StreamEntry } from "./types";
 
@@ -93,6 +94,26 @@ export interface StreamManagerDeps {
   maxStreams?: () => number;
   /** The voice channel a user is connected to, from the host's voice state. */
   channelIdForUser?: (userId: number) => Promise<number | undefined>;
+  /**
+   * Presence book (port from stream-with-friends): counts who is really in the
+   * voice channel. Optional so older tests keep working; without it the
+   * status answer falls back to the byte-based reader count.
+   */
+  presence?: PresenceBook;
+  /**
+   * Members of a channel at the moment a stream goes live, used to seed the
+   * presence count. Returns ids only; the manager filters the streamer out.
+   */
+  channelMembers?: (channelId: number) => number[];
+  /**
+   * Notifications (port from stream-with-friends). `onLive` fires exactly once
+   * per (user, channel) session, and only after MediaMTX reports a real
+   * publisher - never when a user merely receives their URL.
+   */
+  notify?: {
+    onLive?: (entry: StreamEntry) => void | Promise<void>;
+    onStopped?: (entry: StreamEntry, stats: PresenceStats) => void | Promise<void>;
+  };
 }
 
 /**
@@ -171,6 +192,11 @@ export class StreamManager {
   /** The registry, for actions and pages. */
   get registry(): StreamRegistry {
     return this.deps.registry;
+  }
+
+  /** The presence book (viewer counting), when the host wired one. */
+  get presence(): PresenceBook | undefined {
+    return this.deps.presence;
   }
 
   /**
@@ -277,6 +303,28 @@ export class StreamManager {
           continue;
         }
         await this.startForPath(path.name, registration.userId, "auto");
+      }
+
+      // Presence + Live-Ping (übernommen aus stream-with-friends): gezählt
+      // wird erst, wenn MediaMTX einen echten Publisher meldet - nicht, wenn
+      // jemand nur seine URL bekommt. Der Ping feuert genau einmal pro Sitzung.
+      const presence = this.deps.presence;
+      if (presence) {
+        const byName = new Map(paths.map((p) => [p.name, p]));
+        for (const entry of this.deps.registry.listAll()) {
+          if (!this.hasActivePublisher(byName.get(entry.path))) continue;
+          if (presence.has(entry.path)) continue;
+          const members = this.deps.channelMembers?.(entry.channelId) ?? [];
+          presence.track(entry.path, entry.userId, members, entry.startedAt);
+          this.info(
+            `CastMate: ${entry.path} is live (publisher confirmed), ${presence.stats(entry.path)?.viewers ?? 0} viewer(s) present`,
+          );
+          try {
+            await this.deps.notify?.onLive?.(entry);
+          } catch (err) {
+            this.error(`CastMate: live ping failed for ${entry.path}: ${describe(err)}`);
+          }
+        }
       }
     } catch (err) {
       this.error(`CastMate: poll error: ${describe(err)}`);
@@ -584,6 +632,11 @@ export class StreamManager {
     const entry = this.deps.registry.remove(path);
     if (!running && !entry) return false;
 
+    // Presence-Statistik vor dem Aufräumen sichern (übernommen aus
+    // stream-with-friends): sie ist die einzige Quelle für Peak und Dauer.
+    const stats = this.deps.presence?.stats(path);
+    this.deps.presence?.drop(path);
+
     try {
       if (running?.ffmpeg) await running.ffmpeg.stop();
     } catch (err) {
@@ -602,6 +655,16 @@ export class StreamManager {
       this.error(`CastMate: media close failed for ${path}: ${describe(err)}`);
     }
     this.info(`CastMate: stream stopped for ${path} (${reason})`);
+
+    // Abschlussbilanz nur, wenn wirklich etwas lief: ohne Presence-Eintrag
+    // gab es nie einen Publisher, und dann wäre eine Bilanz erfunden.
+    if (entry && stats) {
+      try {
+        await this.deps.notify?.onStopped?.(entry, stats);
+      } catch (err) {
+        this.error(`CastMate: stop summary failed for ${path}: ${describe(err)}`);
+      }
+    }
     return true;
   }
 

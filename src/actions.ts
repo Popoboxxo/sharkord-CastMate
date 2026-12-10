@@ -14,6 +14,7 @@
  */
 
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
+import { isAllowedByRoles } from "./roles";
 import type { Logger, StreamManager } from "./stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "./types";
 import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
@@ -42,6 +43,14 @@ export interface ActionDeps {
   listActivePaths?: () => Promise<{ paths: Array<{ name: string }>; error?: string }>;
   /** Idle timeout in minutes (0 = disabled), echoed in the status answer. */
   idleTimeoutMinutes?: () => number;
+  /**
+   * Rollen der aufrufenden Person (übernommen aus stream-with-friends). Ohne
+   * diesen Wert gilt jeder als "keine Rolle" - und sieht damit nur Streams,
+   * solange keine Beschränkung gesetzt ist.
+   */
+  roleIds?: (userId: number) => Promise<number[]>;
+  /** `allowedRoleIds` aus den Settings; leer = alle dürfen sehen. */
+  allowedRoleIds?: () => string[];
   /** Plugin logger; optional so tests can omit it. */
   logger?: Logger;
 }
@@ -101,33 +110,49 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   // Without the probe (or with MediaMTX unreachable) the registry is all we
   // know, so it is shown unchanged.
   const active = deps.listActivePaths ? await deps.listActivePaths() : undefined;
-  const livePaths = active && !active.error ? new Set(active.paths.map((p) => p.name)) : undefined;
+  const liveByName =
+    active && !active.error
+      ? new Map(active.paths.map((p) => [p.name, p as { name: string; readers?: number }]))
+      : undefined;
+
+  // Rollen-Beschränkung (übernommen aus stream-with-friends): die Sichtbarkeit
+  // hängt am Betrachter, nicht am Streamer. Leere Liste heißt "alle".
+  const allowed = deps.allowedRoleIds?.() ?? [];
+  const callerRoles = deps.roleIds ? await deps.roleIds(userId) : [];
+  const canSee = isAllowedByRoles(callerRoles, allowed);
 
   // A voice channel without a runtime is an expected state, not an error:
   // the user is in a channel but no voice session is active there.
   const voiceReady = channelId === undefined ? false : voiceRuntimeOpen(deps, channelId);
 
-  const streams = channelId
-    ? (
-        await Promise.all(
-          registry.listChannel(channelId).map(async (entry) => ({
-            path: entry.path,
-            userId: entry.userId,
-            displayName: await deps.displayName(entry.userId),
-            protocol: entry.protocol,
-            startedAt: entry.startedAt,
-            // MediaMTX readers count is the real viewer number; the registry
-            // does not track it, so 0 until the next poll fills it.
-            viewers: 0,
-            // HLS playlist for the fullscreen viewer; omitted when the
-            // configured host cannot form a URL (the page then says so).
-            hlsUrl: hlsUrlFor(deps.mediaMtx, entry.path),
-          })),
-        )
-      ).filter((stream) => !livePaths || livePaths.has(stream.path))
-    : [];
+  const now = Date.now();
+  const streams =
+    channelId && canSee
+      ? (
+          await Promise.all(
+            registry.listChannel(channelId).map(async (entry) => {
+              const stats = deps.manager.presence?.stats(entry.path);
+              const readers = liveByName?.get(entry.path)?.readers ?? 0;
+              return {
+                path: entry.path,
+                userId: entry.userId,
+                displayName: await deps.displayName(entry.userId),
+                protocol: entry.protocol,
+                startedAt: entry.startedAt,
+                // Anwesenheit gewinnt (Port aus stream-with-friends); die
+                // MediaMTX-Leserzahl ist nur Rückfallebene, solange noch keine
+                // Presence-Zählung läuft.
+                viewers: stats ? stats.viewers : readers,
+                peakViewers: stats?.peakViewers ?? 0,
+                durationSeconds: Math.max(0, Math.round((now - entry.startedAt) / 1000)),
+                hlsUrl: hlsUrlFor(deps.mediaMtx, entry.path),
+              };
+            }),
+          )
+        ).filter((stream) => !liveByName || liveByName.has(stream.path))
+      : [];
 
-  const ownLive = ownEntry !== undefined && (!livePaths || livePaths.has(ownEntry.path));
+  const ownLive = ownEntry !== undefined && (!liveByName || liveByName.has(ownEntry.path));
 
   const snapshot: StatusSnapshot = {
     channelId,
@@ -141,6 +166,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
         : null,
     streams,
     mediaMtxReachable: reachable,
+    restricted: allowed.length > 0,
   };
 
   if (path) {

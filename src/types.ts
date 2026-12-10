@@ -133,6 +133,19 @@ export type CastMateCommands = {
     args: Record<string, never>;
     response: string;
   };
+  /** Aliase aus stream-with-friends: gleiche Pfade wie castmate-watch/stop. */
+  "stream-start": {
+    args: { path?: string };
+    response: string;
+  };
+  "stream-stop": {
+    args: Record<string, never>;
+    response: string;
+  };
+  "stream-info": {
+    args: Record<string, never>;
+    response: string;
+  };
 };
 
 /** One stream in the registry: who ingests, where it is bridged, how. */
@@ -171,9 +184,15 @@ export interface StatusSnapshot {
     protocol: StreamEntry["protocol"];
     startedAt: number;
     viewers: number;
+    /** Höchststand seit dem Start (Port aus stream-with-friends). */
+    peakViewers: number;
+    /** Laufzeit in Sekunden, gerundet. */
+    durationSeconds: number;
     /** HLS playlist URL for the fullscreen viewer (public, no secret). */
     hlsUrl?: string;
   }>;
+  /** True, wenn `allowedRoleIds` gesetzt ist (die Liste kann dann leer sein). */
+  restricted?: boolean;
   /** Auto-stop after this many minutes without ingest (0 = disabled). */
   idleTimeoutMinutes: number;
   /** MediaMTX reachability, never throws. */

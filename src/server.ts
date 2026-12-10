@@ -26,8 +26,11 @@ import {
   type HandlerDeps,
 } from "./commands";
 import { writeIngestConfig } from "./ingest-config";
+import { buildStartPing, buildStopSummary, formatDuration } from "./notify";
 import { resolveMediaMtxConfig } from "./platform";
 import { listActivePaths, patchPathConfig } from "./platform";
+import { PresenceBook } from "./presence";
+import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "./roles";
 import { loadStore } from "./store";
 import { StreamRegistry } from "./stream-registry";
 import { StreamManager, type StreamManagerDeps } from "./stream-manager";
@@ -45,6 +48,7 @@ export interface CastMateRuntime {
   actionDeps: ActionDeps;
   manager: StreamManager;
   registry: StreamRegistry;
+  presence: PresenceBook;
   unsubscribers: Array<() => void>;
 }
 
@@ -137,6 +141,49 @@ export function registerStreamCommands(ctx: PluginContext<CastMateContract>, act
     ephemeral: true,
     executes: async (invoker) => stopStream(actionDeps, invoker.userId),
   });
+
+  // Aliase aus stream-with-friends (0.4.2): /stream-* steckt in den Köpfen.
+  // Sie rufen dieselben Funktionen wie die castmate-* Befehle - kein zweiter
+  // Implementierungsweg, damit sich beide garantiert gleich verhalten.
+  ctx.commands.register({
+    name: "stream-start",
+    description: "Start your stream (alias of castmate-watch).",
+    args: [
+      { name: "path", description: "MediaMTX path (default: your own)", type: "string", required: false },
+    ],
+    ephemeral: true,
+    executes: async (invoker, args) => {
+      const message = await startStream(actionDeps, invoker.userId, args.path);
+      const snapshot = await buildStatus(actionDeps, invoker.userId);
+      return snapshot.publish
+        ? `${message}\nRTMP URL: ${snapshot.publish.rtmp}`
+        : message;
+    },
+  });
+
+  ctx.commands.register({
+    name: "stream-stop",
+    description: "Stop your own stream (alias of castmate-stop).",
+    ephemeral: true,
+    executes: async (invoker) => stopStream(actionDeps, invoker.userId),
+  });
+
+  ctx.commands.register({
+    name: "stream-info",
+    description: "Show active streams in this channel (alias of castmate-status).",
+    ephemeral: true,
+    executes: async (invoker) => {
+      const snapshot = await buildStatus(actionDeps, invoker.userId);
+      if (snapshot.streams.length === 0) return "No active streams in this channel.";
+      return snapshot.streams
+        .map(
+          (stream) =>
+            `📺 ${stream.displayName} — ${stream.viewers} viewer(s) (streamer not counted) — ` +
+            `peak ${stream.peakViewers} — live for ${formatDuration(stream.durationSeconds * 1000)}`,
+        )
+        .join("\n");
+    },
+  });
 }
 
 /** Registers the S2 actions the client slots call (CMATE-048: three args). */
@@ -169,7 +216,12 @@ export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps
 /** The settings every S2 deployment reads (CMATE-015/049). */
 export async function registerSettings(
   ctx: PluginContext<CastMateContract>,
-): Promise<{ maxStreams: () => number; ffmpegPath: () => string; idleTimeoutMinutes: () => number }> {
+): Promise<{
+  maxStreams: () => number;
+  ffmpegPath: () => string;
+  idleTimeoutMinutes: () => number;
+  allowedRoleIds: () => string[];
+}> {
   const settings = await ctx.settings.register([
     {
       key: "maxStreams",
@@ -211,12 +263,21 @@ export async function registerSettings(
         { value: "srt", label: "SRT (unstable networks)" },
       ],
     },
+    {
+      key: "allowedRoleIds",
+      name: "Restrict streams to roles",
+      description:
+        "Comma separated role ids. Empty means everyone sees the streams; when set, only members of these roles see them and non-members are refused the voice join.",
+      type: "string" as const,
+      defaultValue: "",
+    },
   ]);
   return {
     maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
     ffmpegPath: () => String(settings.get("ffmpegPath") ?? "ffmpeg"),
     idleTimeoutMinutes: () =>
       Number(settings.get("idleTimeoutMinutes") ?? DEFAULT_IDLE_TIMEOUT_MINUTES),
+    allowedRoleIds: () => parseAllowedRoleIds(settings.get("allowedRoleIds") ?? ""),
   };
 }
 
@@ -230,11 +291,15 @@ export async function createRuntime(
     maxStreams: () => number;
     ffmpegPath: () => string;
     idleTimeoutMinutes?: () => number;
+    allowedRoleIds?: () => string[];
     mediaMtx?: MediaMtxConfig;
   },
 ): Promise<CastMateRuntime> {
   const mediaMtx = options.mediaMtx ?? resolveMediaMtxConfig();
   const registry = new StreamRegistry(options.maxStreams);
+  const presence = new PresenceBook();
+  const allowedRoleIds = () => options.allowedRoleIds?.() ?? [];
+  const allowedNow = allowedRoleIds;
 
   const channelIdForUser = async (userId: number): Promise<number | undefined> => {
     for (const channel of await ctx.channels.list()) {
@@ -270,6 +335,60 @@ export async function createRuntime(
     maxStreams: options.maxStreams,
     idleTimeoutMinutes: options.idleTimeoutMinutes,
     channelIdForUser,
+    presence,
+    channelMembers: (channelId: number): number[] => {
+      try {
+        const state = ctx.voice.getState(channelId) as { users?: Array<{ userId: number }> };
+        return (state.users ?? []).map((u) => u.userId);
+      } catch {
+        // Kein Voice-Runtime: dann ist auch niemand anwesend.
+        return [];
+      }
+    },
+    notify: {
+      // Live-Ping: nur wenn MediaMTX einen Publisher meldet (der Manager ruft
+      // das genau dann), und nie für einen Stream, den die Rollen-Regel verbirgt.
+      onLive: async (entry) => {
+        const streamer = await ctx.users.get(entry.userId);
+        const roles = streamer?.roleIds ?? [];
+        const allowed = allowedNow();
+        if (isRestrictionActive(allowed) && !isAllowedByRoles(roles, allowed)) {
+          ctx.logger.debug(
+            `CastMate: no live ping for ${entry.path}: streamer is not in the allowed roles`,
+          );
+          return;
+        }
+        let label = `channel ${entry.channelId}`;
+        try {
+          const channel = await ctx.channels.get(entry.channelId);
+          if (channel) label = `#${channel.name}`;
+        } catch {
+          // Kanalname ist Kür: der Ping geht auch ohne ihn raus.
+        }
+        await ctx.messages.send(
+          entry.channelId,
+          buildStartPing(streamer?.name ?? `user ${entry.userId}`, label),
+          { previews: false },
+        );
+      },
+      // Abschlussbilanz: Dauer, Peak und wer zugesehen hat.
+      onStopped: async (entry, stats) => {
+        const streamer = await ctx.users.get(entry.userId);
+        const names = await Promise.all(
+          stats.viewerIds.map(async (id) => (await ctx.users.get(id))?.name ?? `user ${id}`),
+        );
+        await ctx.messages.send(
+          entry.channelId,
+          buildStopSummary({
+            streamerName: streamer?.name ?? `user ${entry.userId}`,
+            durationMs: Date.now() - stats.startedAt,
+            peakViewers: stats.peakViewers,
+            viewerNames: names,
+          }),
+          { previews: false },
+        );
+      },
+    },
   };
   const manager = new StreamManager(managerDeps);
 
@@ -289,6 +408,8 @@ export async function createRuntime(
     },
     listActivePaths: () => listActivePaths(mediaMtx),
     idleTimeoutMinutes: options.idleTimeoutMinutes,
+    roleIds: async (userId) => (await ctx.users.get(userId))?.roleIds ?? [],
+    allowedRoleIds: allowedNow,
   };
 
   const unsubscribers: Array<() => void> = [];
@@ -301,9 +422,62 @@ export async function createRuntime(
         ctx.logger.error(`CastMate: cleanup after runtime close failed: ${String(err)}`);
       });
     }),
+    // Anwesenheitszählung (Port aus stream-with-friends): wer den Kanal
+    // betritt oder verlässt, zählt für jeden Stream dort.
+    ctx.events.on("user:joined_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
+      for (const entry of registry.listChannel(channelId)) {
+        presence.addViewer(entry.path, userId, entry.userId);
+      }
+    }),
+    ctx.events.on("user:left_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
+      for (const entry of registry.listChannel(channelId)) {
+        presence.removeViewer(entry.path, userId);
+      }
+    }),
   );
 
-  return { deps: createDeps(ctx), actionDeps, manager, registry, unsubscribers };
+  // Rollen-Beschränkung beim Kanal-Join (Port aus stream-with-friends): wer
+  // einen Kanal mit einem für seine Rollen unsichtbaren Stream betreten will,
+  // wird abgewiesen. Eine Moderator-Verschiebung bleibt frei.
+  //
+  // Der Hook ist optional: fehlt er (älterer Host, Test-Doubles), läuft das
+  // Plugin weiter und die Beschränkung bleibt auf die Sichtbarkeit begrenzt -
+  // das wird geloggt, damit es nicht still passiert.
+  const hooks = ctx.hooks as
+    | {
+        onBeforeVoiceJoin?: (handler: (input: {
+          channelId: number;
+          userId: number;
+          movedByModerator: boolean;
+        }) => Promise<{ reject: string } | undefined>) => unknown;
+      }
+    | undefined;
+
+  if (hooks?.onBeforeVoiceJoin) {
+    hooks.onBeforeVoiceJoin(async ({ channelId, userId, movedByModerator }) => {
+      const allowed = allowedNow();
+      if (!isRestrictionActive(allowed)) return undefined;
+      const user = await ctx.users.get(userId);
+      const decision = joinRejection({
+        allowedRoleIds: allowed,
+        userRoleIds: user?.roleIds ?? [],
+        streamsInChannel: registry.listChannel(channelId).length,
+        movedByModerator,
+      });
+      if (decision) {
+        ctx.logger.debug(
+          `CastMate: user ${userId} refused voice join to ${channelId}: stream restricted to roles ${allowed.join(",")}`,
+        );
+      }
+      return decision;
+    });
+  } else {
+    ctx.logger.debug(
+      "CastMate: no onBeforeVoiceJoin hook - role restriction only hides streams, it cannot refuse a join",
+    );
+  }
+
+  return { deps: createDeps(ctx), actionDeps, manager, registry, presence, unsubscribers };
 }
 
 export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void> {
@@ -320,7 +494,9 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
     maxStreams: settings.maxStreams,
     ffmpegPath: settings.ffmpegPath,
     idleTimeoutMinutes: settings.idleTimeoutMinutes,
+    allowedRoleIds: settings.allowedRoleIds,
   });
+  setCurrentRuntime(runtime);
   registerStreamCommands(ctx, runtime.actionDeps);
   registerActions(ctx, runtime.actionDeps);
   runtime.manager.startPolling();

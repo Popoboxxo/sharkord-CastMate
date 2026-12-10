@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.0
+
+Port of stream-with-friends (0.4.2) into CastMate. That plugin never had a
+media path - it printed an RTMP URL and counted viewers, but no picture ever
+reached the channel. CastMate has the path, so the four capabilities that were
+only in stream move here and stream gets retired.
+
+- **Presence-based viewer count and peak.** Who is really in the voice channel
+  is what counts: the streamer is never a viewer, a rejoin does not count
+  twice, and the peak survives leaves. The MediaMTX reader count is only a
+  fallback while no presence tracking runs yet. Status and the Streams page
+  show viewers, peak and duration.
+- **Role-restricted streams** (`allowedRoleIds`, comma separated, empty =
+  everyone). Visibility is filtered per caller, the live ping and the summary
+  are suppressed for streams the restriction hides, and `onBeforeVoiceJoin`
+  refuses a join while such a stream runs (moderator moves stay free).
+- **Live ping on real ingest.** One message per session, and only after
+  MediaMTX reports a publisher - never when a user merely receives their URL.
+- **Stop summary.** Duration, peak and who watched, only when a stream really
+  ran.
+- **Aliases** `/stream-start`, `/stream-stop`, `/stream-info` call the same
+  code paths as the castmate commands.
+
+Also fixes a latent bug: `onLoad` never registered the runtime, so `onUnload`
+had nothing to shut down.
+
 ## 0.1.2
 
 ### Added
