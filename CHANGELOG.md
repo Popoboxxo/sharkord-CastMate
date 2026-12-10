@@ -1,0 +1,74 @@
+# Changelog
+
+## 0.2.0
+
+Port of stream-with-friends (0.4.2) into CastMate. That plugin never had a
+media path - it printed an RTMP URL and counted viewers, but no picture ever
+reached the channel. CastMate has the path, so the four capabilities that were
+only in stream move here and stream gets retired.
+
+- **Presence-based viewer count and peak.** Who is really in the voice channel
+  is what counts: the streamer is never a viewer, a rejoin does not count
+  twice, and the peak survives leaves. The MediaMTX reader count is only a
+  fallback while no presence tracking runs yet. Status and the Streams page
+  show viewers, peak and duration.
+- **Role-restricted streams** (`allowedRoleIds`, comma separated, empty =
+  everyone). Visibility is filtered per caller, the live ping and the summary
+  are suppressed for streams the restriction hides, and `onBeforeVoiceJoin`
+  refuses a join while such a stream runs (moderator moves stay free).
+- **Live ping on real ingest.** One message per session, and only after
+  MediaMTX reports a publisher - never when a user merely receives their URL.
+- **Stop summary.** Duration, peak and who watched, only when a stream really
+  ran.
+- **Aliases** `/stream-start`, `/stream-stop`, `/stream-info` call the same
+  code paths as the castmate commands.
+
+Also fixes a latent bug: `onLoad` never registered the runtime, so `onUnload`
+had nothing to shut down.
+
+## 0.1.2
+
+### Added
+
+- Setting `idleTimeoutMinutes` (number, default 5, 0 = disabled): a stream whose
+  MediaMTX path reports no active publisher (path missing, or no publisher
+  source and no advancing received bytes) is stopped after that many minutes,
+  through the same stop path `/castmate-stop` uses. The log message states that
+  MediaMTX reported no ingest and after how many minutes - never "live". The
+  idle bookkeeping is cleared when ingest resumes and on plugin unload.
+- Fullscreen viewer on the Streams page: every row has a "Watch" action that
+  opens an HLS overlay (`http://<host>:8888/<path>/index.m3u8`, host/port from
+  `publishHost` / `hlsHost` and `hlsPort` / `MEDIAMTX_HLS_PORT`), with a close
+  button and Esc handling. A playlist that does not load is shown as an error
+  line with the URL instead of a silent black box.
+
+## 0.1.1
+
+### Fixed
+
+- `/castmate-start` (and the `start` action) no longer claims a stream is live
+  just because a bridge was requested. MediaMTX `/v3/paths/list` is the single
+  truth: without a live ingest path the answer names the exact OBS settings
+  (RTMP server, stream key, SRT alternative) instead of a success message.
+- When the path is missing on MediaMTX, it is created/repaired as a publisher
+  path via `PATCH /v3/config/paths/patch/<name>`; the answer is checked, a
+  failure is reported with its error.
+- Badge/topbar (`status` action) filter `own`, stream list and counts by the
+  same `/v3/paths/list` answer, so the UI cannot show live while the command
+  says otherwise. A registry entry whose path went away is shown as "ingest
+  not connected", not as live.
+- `isMediaMtxReachable` no longer contains a check that is always true
+  (`paths.length >= 0`).
+
+### Investigated
+
+- `Voice runtime not found for channel ID 1` comes from the host voice API
+  (`ctx.voice.getState` / `createWebRtcTransport` / `getRouter` for a channel
+  without a live voice runtime). CastMate already treats it as a state
+  (`voiceReady: false` plus hint, debug log) instead of an error - no patch
+  needed.
+
+## 0.1.0
+
+- Initial S2 release: per-user stream paths, MediaMTX ingest polling, ffmpeg
+  bridge into the Sharkord voice router, per-channel limit, client slots.

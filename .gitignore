@@ -10,6 +10,9 @@ CLAUDE.personal.md
 
 # Build output
 dist/
+node_modules/
+*.zip
+.DS_Store
 
 # Secrets & credentials
 *.env
