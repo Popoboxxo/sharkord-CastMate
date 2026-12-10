@@ -10,7 +10,7 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import type { StatusSnapshot } from "../../src/client/index";
 import { CastMateButton, CastMateCard, CastMateSettings, StreamsPage, components, pages } from "../../src/client/index";
 import { installMockStore, type MockStore } from "./mock-store";
@@ -142,5 +142,82 @@ describe("pages (StreamsPage)", () => {
     setup({ channelId: undefined, streams: [], activeStreams: 0 });
     render(<StreamsPage />);
     await waitFor(() => expect(screen.getByText(/Join a voice channel/)).toBeDefined());
+  });
+
+  it("opens the fullscreen viewer from the Watch action and closes it again", async () => {
+    setup({
+      streams: [
+        {
+          path: "live/2-bob",
+          userId: 2,
+          displayName: "Bob",
+          protocol: "rtmp",
+          startedAt: 1,
+          viewers: 3,
+          hlsUrl: "http://stream.local:8888/live/2-bob/index.m3u8",
+        },
+      ],
+    });
+    const { container } = render(<StreamsPage />);
+    await waitFor(() => expect(screen.getByText("Watch")).toBeDefined());
+    fireEvent.click(screen.getByText("Watch"));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeDefined());
+    expect(container.querySelector("video")).not.toBeNull();
+    expect(screen.getByText("Close (Esc)")).toBeDefined();
+    fireEvent.click(screen.getByText("Close (Esc)"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("closes the viewer on Esc", async () => {
+    setup({
+      streams: [
+        {
+          path: "live/2-bob",
+          userId: 2,
+          displayName: "Bob",
+          protocol: "rtmp",
+          startedAt: 1,
+          viewers: 3,
+          hlsUrl: "http://stream.local:8888/live/2-bob/index.m3u8",
+        },
+      ],
+    });
+    render(<StreamsPage />);
+    await waitFor(() => expect(screen.getByText("Watch")).toBeDefined());
+    fireEvent.click(screen.getByText("Watch"));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeDefined());
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("shows an honest error instead of a silent black box when no HLS URL exists", async () => {
+    setup({
+      streams: [
+        { path: "live/2-bob", userId: 2, displayName: "Bob", protocol: "rtmp", startedAt: 1, viewers: 0 },
+      ],
+    });
+    const { container } = render(<StreamsPage />);
+    await waitFor(() => expect(screen.getByText("Watch")).toBeDefined());
+    fireEvent.click(screen.getByText("Watch"));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeDefined());
+    // The video element cannot load the playlist: the error line names it.
+    const video = container.ownerDocument.querySelector("video")!;
+    expect(video).not.toBeNull();
+    fireEvent.error(video);
+    await waitFor(() => expect(screen.getByText(/HLS stream not reachable/)).toBeDefined());
+    expect(screen.getByText(/no HLS URL configured for live\/2-bob/)).toBeDefined();
+  });
+
+  it("does not break the rows: the Watch action is per row", async () => {
+    setup({
+      streams: [
+        { path: "live/2-bob", userId: 2, displayName: "Bob", protocol: "rtmp", startedAt: 1, viewers: 3 },
+        { path: "live/3-eve", userId: 3, displayName: "Eve", protocol: "srt", startedAt: 2, viewers: 1 },
+      ],
+    });
+    render(<StreamsPage />);
+    await waitFor(() => expect(screen.getAllByText("Watch").length).toBe(2));
+    expect(screen.getByText("Eve")).toBeDefined();
+    expect(screen.getByText("1 viewer")).toBeDefined();
   });
 });

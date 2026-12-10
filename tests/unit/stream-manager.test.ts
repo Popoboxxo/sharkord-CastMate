@@ -315,6 +315,135 @@ describe("StreamManager.stop", () => {
   });
 });
 
+describe("StreamManager idle timeout (S3)", () => {
+  /** A running stream with a controllable MediaMTX answer and clock. */
+  async function runningStream(options: {
+    timeout: number | (() => number);
+    active: () => Array<{ name: string; source?: string | null; bytesReceived?: number }>;
+  }) {
+    let clock = 0;
+    const timeout: () => number =
+      typeof options.timeout === "function" ? options.timeout : () => options.timeout as number;
+    // The start needs the path live once (honesty gate); the idle phase is
+    // what each test drives afterwards.
+    let started = false;
+    const created = makeManager({
+      now: () => clock,
+      idleTimeoutMinutes: timeout,
+      listActivePaths: async () =>
+        started
+          ? { paths: options.active() }
+          : { paths: [{ name: "live/1-a", source: "publisher" }] },
+    });
+    await created.manager.startForPath("live/1-a", 1, "manual");
+    expect(created.registry.has("live/1-a")).toBe(true);
+    started = true;
+    // Seed the idle bookkeeping at t=0 with the state the test provides.
+    await created.manager.pollOnce();
+    return { ...created, advance: (ms: number) => (clock += ms) };
+  }
+
+  it("does nothing when the timeout is disabled (0)", async () => {
+    // A path that stays listed but has no publisher is only stopped by the
+    // idle timeout; disabled, it must survive any amount of time.
+    const { manager, registry, advance } = await runningStream({
+      timeout: 0,
+      active: () => [{ name: "live/1-a", source: null }],
+    });
+    advance(60 * 60_000);
+    await manager.pollOnce();
+    expect(registry.has("live/1-a")).toBe(true);
+  });
+
+  it("keeps the stream while MediaMTX reports a publisher", async () => {
+    const { manager, registry, advance } = await runningStream({
+      timeout: 5,
+      active: () => [{ name: "live/1-a", source: "publisher" }],
+    });
+    advance(30 * 60_000);
+    await manager.pollOnce();
+    expect(registry.has("live/1-a")).toBe(true);
+  });
+
+  it("stops the stream after N minutes without a publisher, with an honest message", async () => {
+    const { manager, registry, logs, advance } = await runningStream({ timeout: 5, active: () => [] });
+    advance(4 * 60_000);
+    await manager.pollOnce();
+    expect(registry.has("live/1-a")).toBe(true);
+    advance(60_000);
+    await manager.pollOnce();
+    expect(registry.has("live/1-a")).toBe(false);
+    const text = logs.join("\n");
+    expect(text).toContain("MediaMTX reported no ingest");
+    expect(text).toContain("5 minute(s)");
+    // Honest wording: no claim that anything is live.
+    expect(text.toLowerCase()).not.toContain("is live");
+    expect(text.toLowerCase()).not.toContain("still live");
+  });
+
+  it("treats a path listed without a publisher source as no ingest", async () => {
+    const { manager, logs, advance } = await runningStream({
+      timeout: 5,
+      active: () => [{ name: "live/1-a", source: null }],
+    });
+    // Idle since t=0 (seeded by runningStream); 5 minutes is exactly the limit.
+    advance(5 * 60_000);
+    await manager.pollOnce();
+    // The path is listed but has no publisher: it is stopped, never kept.
+    expect(logs.join("\n")).toContain("MediaMTX reported no ingest");
+  });
+
+  it("resets the timer when ingest resumes", async () => {
+    let active: Array<{ name: string; source?: string | null }> = [];
+    const { manager, registry, advance } = await runningStream({ timeout: 5, active: () => active });
+    advance(4 * 60_000);
+    await manager.pollOnce();
+    active = [{ name: "live/1-a", source: "publisher" }];
+    await manager.pollOnce();
+    active = [];
+    advance(4 * 60_000);
+    await manager.pollOnce();
+    // 8 minutes of wall clock, but only 4 since ingest went away again.
+    expect(registry.has("live/1-a")).toBe(true);
+    advance(5 * 60_000);
+    await manager.pollOnce();
+    // Idle restarted at the t8 poll, so it fires 5 minutes after t8, not
+    // 5 minutes after t0 - the reset is what keeps it up at t12.
+    expect(registry.has("live/1-a")).toBe(false);
+  });
+  it("counts advancing received bytes as ingest even without a source field", async () => {
+    let bytes = 100;
+    const { manager, registry, advance } = await runningStream({
+      timeout: 5,
+      active: () => [{ name: "live/1-a", bytesReceived: bytes }],
+    });
+    for (let i = 0; i < 6; i++) {
+      bytes += 1000;
+      advance(60_000);
+      await manager.pollOnce();
+    }
+    expect(registry.has("live/1-a")).toBe(true);
+  });
+
+  it("clears its timer state on unload", async () => {
+    let clock = 0;
+    const { manager, registry } = makeManager({
+      now: () => clock,
+      idleTimeoutMinutes: () => 5,
+      listActivePaths: async () => ({ paths: [{ name: "live/1-a", source: "publisher" }] }),
+    });
+    await manager.startForPath("live/1-a", 1, "manual");
+    expect(registry.has("live/1-a")).toBe(true);
+    await manager.shutdown();
+    expect(registry.listAll()).toEqual([]);
+    // After unload nothing is tracked any more: a poll over an idle path
+    // must not resurrect or stop anything.
+    clock += 60 * 60_000;
+    await manager.pollOnce();
+    expect(registry.listAll()).toEqual([]);
+  });
+});
+
 describe("StreamManager.pollOnce", () => {
   function pollDeps(
     active: string[],

@@ -16,7 +16,7 @@
  * and publish URLs only; the secret exists only in the ephemeral command.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { TPluginComponentsMapBySlotId } from "@sharkord/plugin-sdk";
 import {
   Badge,
@@ -29,6 +29,17 @@ import {
   tokens,
   useSharkordState,
 } from "../ui/kit";
+import {
+  hlsErrorLine,
+  hlsTimeoutLine,
+  initialViewerState,
+  isViewerOpen,
+  viewerReducer,
+  type ViewerStream,
+} from "./viewer-state";
+
+/** How long the viewer waits for HLS data before it shows an error line. */
+const HLS_TIMEOUT_MS = 12_000;
 
 /** What the server's `status` action answers (mirrors StatusSnapshot). */
 export interface StatusSnapshot {
@@ -43,12 +54,16 @@ export interface StatusSnapshot {
     protocol: string;
     startedAt: number;
     viewers: number;
+    /** HLS playlist URL for the fullscreen viewer. */
+    hlsUrl?: string;
   }>;
   mediaMtxReachable: boolean;
   hint?: string;
   /** See StatusSnapshot.voiceReady: channel joined but runtime idle. */
   voiceReady?: boolean;
   publish?: { rtmp: string; srt: string; path: string };
+  /** Auto-stop after this many minutes without ingest (0 = disabled). */
+  idleTimeoutMinutes?: number;
 }
 
 const EMPTY_STATUS: StatusSnapshot = {
@@ -244,9 +259,124 @@ export function CastMateCard() {
   );
 }
 
+/**
+ * Fullscreen HLS viewer overlay (S3).
+ *
+ * One <video> playing the HLS playlist of a stream, a close button and Esc.
+ * It never shows an unexplained black box: loading, ready and error are
+ * explicit states (viewer-state.ts), and a playlist that does not load - or
+ * delivers no data within HLS_TIMEOUT_MS - is reported as a line with the URL.
+ *
+ * Note: the browser must support HLS (Safari and WebKit natively; Chrome does
+ * not). In a browser without HLS support the timeout line says exactly that
+ * instead of pretending the stream is broken.
+ */
+export function StreamViewer({ stream, onClose }: { stream: ViewerStream | null; onClose: () => void }) {
+  const [state, dispatch] = useReducer(viewerReducer, initialViewerState);
+  const video = useRef<HTMLVideoElement | null>(null);
+
+  // Mirror the stream prop into the reducer: open on a new stream, close on null.
+  useEffect(() => {
+    if (stream) dispatch({ type: "open", stream });
+    else dispatch({ type: "close" });
+  }, [stream]);
+
+  // Esc closes the overlay, like every fullscreen dialog.
+  useEffect(() => {
+    if (!stream) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stream, onClose]);
+
+  // No data in time = error line, not a silent black rectangle.
+  useEffect(() => {
+    if (state.stream === null || state.playback !== "loading") return;
+    const url = state.stream.hlsUrl;
+    const id = setTimeout(() => dispatch({ type: "error", message: hlsTimeoutLine(url, HLS_TIMEOUT_MS / 1000) }), HLS_TIMEOUT_MS);
+    return () => clearTimeout(id);
+  }, [state.stream, state.playback]);
+
+  if (!isViewerOpen(state) || state.stream === null) return null;
+  const current = state.stream;
+
+  const play = () => {
+    const element = video.current;
+    if (!element) return;
+    void element.play().catch(() => {
+      // Autoplay blocked is not a stream failure: the controls stay usable.
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Watching ${current.path}`}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1000,
+        display: "flex",
+        flexDirection: "column",
+        backgroundColor: "rgba(0, 0, 0, 0.92)",
+        color: tokens.text,
+        padding: "12px",
+        gap: tokens.gap,
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: tokens.gap }}>
+        <StatusDot color={state.playback === "ready" ? tokens.live : tokens.textFaint} pulse={state.playback === "ready"} />
+        <strong>{current.displayName}</strong>
+        <span style={{ color: tokens.textMuted, fontSize: tokens.fontSm }}>{current.path}</span>
+        <Badge icon="📺" tone={state.playback === "ready" ? "live" : "muted"}>
+          {state.playback === "ready" ? "HLS playing" : state.playback === "loading" ? "Connecting" : "Not reachable"}
+        </Badge>
+        <span style={{ flex: 1 }} />
+        <Button variant="ghost" onClick={onClose}>
+          Close (Esc)
+        </Button>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        {/* Kept mounted while playing: the <video> is the player, not the state. */}
+        <video
+          ref={video}
+          controls
+          autoPlay
+          muted
+          playsInline
+          style={{ maxWidth: "100%", maxHeight: "100%", backgroundColor: "#000" }}
+          onLoadedData={() => {
+            dispatch({ type: "ready" });
+            play();
+          }}
+          onError={() => dispatch({ type: "error", message: hlsErrorLine(current.hlsUrl) })}
+        />
+      </div>
+      {state.error !== null && (
+        <p style={{ margin: 0, color: tokens.danger, fontSize: tokens.fontSm }}>{state.error}</p>
+      )}
+    </div>
+  );
+}
+
 /** pages: the Streams overview - who streams where, viewer count. */
 export function StreamsPage() {
   const [status, refresh] = useStatus(4000);
+  const [watching, setWatching] = useState<ViewerStream | null>(null);
+  const close = useCallback(() => setWatching(null), []);
+
+  /** Rows without a server-built HLS URL still open the viewer - with an honest error. */
+  const watch = (stream: StatusSnapshot["streams"][number]) => {
+    setWatching({
+      path: stream.path,
+      displayName: stream.displayName,
+      hlsUrl: stream.hlsUrl ?? `(no HLS URL configured for ${stream.path})`,
+    });
+  };
+
   return (
     <div style={{ padding: "16px", color: tokens.text }}>
       <div style={{ display: "flex", alignItems: "center", gap: tokens.gap, marginBottom: "12px" }}>
@@ -276,10 +406,20 @@ export function StreamsPage() {
               <Badge icon="👀" tone="muted">
                 {s.viewers} viewer{s.viewers === 1 ? "" : "s"}
               </Badge>
+              <Button variant="ghost" onClick={() => watch(s)}>
+                Watch
+              </Button>
             </span>
           ))}
         />
       )}
+      {status.idleTimeoutMinutes !== undefined && status.idleTimeoutMinutes > 0 && (
+        <p style={{ margin: "8px 0 0 0", color: tokens.textFaint, fontSize: tokens.fontSm }}>
+          Streams stop automatically after {status.idleTimeoutMinutes} minute
+          {status.idleTimeoutMinutes === 1 ? "" : "s"} without MediaMTX ingest.
+        </p>
+      )}
+      <StreamViewer stream={watching} onClose={close} />
     </div>
   );
 }

@@ -183,6 +183,42 @@ describe("buildStatus", () => {
     const status = await buildStatus(d, 1);
     expect(status.own?.path).toBe("live/1-a");
   });
+
+  it("gives every stream the HLS URL of its path for the viewer (no secret in it)", async () => {
+    const d = await deps({
+      channelIdForUser: async () => 10,
+      listActivePaths: async () => ({ paths: [{ name: "live/2-bob" }] }),
+    });
+    d.manager.registry.add({
+      path: "live/2-bob",
+      userId: 2,
+      channelId: 10,
+      protocol: "rtmp",
+      startedAt: 5,
+    });
+    const status = await buildStatus(d, 1);
+    expect(status.streams[0]?.hlsUrl).toBe("http://stream.local:8888/live/2-bob/index.m3u8");
+  });
+
+  it("uses hlsHost and hlsPort when configured", async () => {
+    const d = await deps({
+      channelIdForUser: async () => 10,
+      mediaMtx: { apiUrl: "http://x", publishHost: "stream.local", rtmpPort: 1935, srtPort: 8890, hlsHost: "https://edge.local", hlsPort: 9443 },
+      listActivePaths: async () => ({ paths: [{ name: "live/1-a" }] }),
+    });
+    d.manager.registry.add({ path: "live/1-a", userId: 1, channelId: 10, protocol: "srt", startedAt: 5 });
+    const status = await buildStatus(d, 1);
+    expect(status.streams[0]?.hlsUrl).toBe("https://edge.local:9443/live/1-a/index.m3u8");
+  });
+
+  it("reports the idle timeout in the snapshot", async () => {
+    const d = await deps({ idleTimeoutMinutes: () => 5 });
+    expect((await buildStatus(d, 1)).idleTimeoutMinutes).toBe(5);
+  });
+
+  it("defaults the idle timeout to 0 when the plugin does not provide one", async () => {
+    expect((await buildStatus(await deps(), 1)).idleTimeoutMinutes).toBe(0);
+  });
 });
 
 describe("startStream / stopStream", () => {

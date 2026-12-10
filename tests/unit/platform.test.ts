@@ -112,6 +112,12 @@ describe("resolveMediaMtxConfig", () => {
     expect(cfg.rtmpPort).toBe(11935);
     expect(cfg.apiUrl.startsWith("http")).toBe(true);
   });
+
+  it("defaults the HLS port to 8888 and accepts an override", () => {
+    expect(resolveMediaMtxConfig({}).hlsPort).toBe(8888);
+    expect(resolveMediaMtxConfig({ hlsPort: 9888 }).hlsPort).toBe(9888);
+    expect(resolveMediaMtxConfig({ hlsHost: "edge.local" }).hlsHost).toBe("edge.local");
+  });
 });
 
 describe("listActivePaths (S2 polling source)", () => {

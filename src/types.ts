@@ -47,6 +47,10 @@ export interface MediaMtxConfig {
   publishHost: string;
   rtmpPort: number;
   srtPort: number;
+  /** MediaMTX HLS port for the viewer (default 8888). */
+  hlsPort?: number;
+  /** Optional separate public host for HLS; defaults to publishHost. */
+  hlsHost?: string;
 }
 
 /** A single path as reported by GET /v3/paths/list of MediaMTX. */
@@ -167,7 +171,11 @@ export interface StatusSnapshot {
     protocol: StreamEntry["protocol"];
     startedAt: number;
     viewers: number;
+    /** HLS playlist URL for the fullscreen viewer (public, no secret). */
+    hlsUrl?: string;
   }>;
+  /** Auto-stop after this many minutes without ingest (0 = disabled). */
+  idleTimeoutMinutes: number;
   /** MediaMTX reachability, never throws. */
   mediaMtxReachable: boolean;
   /** Human readable hint for the UI when something is off. */

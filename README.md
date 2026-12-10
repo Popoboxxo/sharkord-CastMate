@@ -22,6 +22,24 @@ Sharkord plugin enabling authorized users to stream screen & audio via OBS (RTMP
 - OBS-compatible publishing via RTMP/SRT
 - Credentials delivered privately via an ephemeral command
 - Read-only MediaMTX status (reachability, per-path auth warning)
+- Auto-stop after N minutes without ingest (`idleTimeoutMinutes`, default 5, 0 = off)
+- Fullscreen HLS viewer on the Streams page (Watch action, Esc to close)
+
+## Settings
+
+| Key | Default | What it does |
+|-----|---------|--------------|
+| `maxStreams` | 6 | Streams per voice channel |
+| `ffmpegPath` | `ffmpeg` | ffmpeg binary for the `-c copy` bridge |
+| `pollIntervalMs` | 4000 | How often MediaMTX is polled |
+| `idleTimeoutMinutes` | 5 | Stop a stream after this many minutes without MediaMTX ingest; 0 disables |
+| `defaultProtocol` | `rtmp` | Protocol suggested to streamers |
+
+The viewer builds its HLS URL from `MEDIAMTX_PUBLISH_HOST` (or
+`MEDIAMTX_HLS_HOST`) and `MEDIAMTX_HLS_PORT` (default 8888):
+`http://<host>:8888/<path>/index.m3u8`. HLS playback needs a browser with
+native HLS support (Safari/WebKit); elsewhere the viewer says so instead of
+showing a black box.
 
 ## Commands (S1)
 

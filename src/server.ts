@@ -36,6 +36,9 @@ import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig } from "./ty
 /** Default cap when the setting is missing (CMATE-015). */
 const DEFAULT_MAX_STREAMS = 6;
 
+/** Auto-stop after this many minutes without ingest; 0 disables it (S3). */
+export const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
+
 /** Everything onLoad builds once and hands to actions, events and unload. */
 export interface CastMateRuntime {
   deps: HandlerDeps;
@@ -166,7 +169,7 @@ export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps
 /** The settings every S2 deployment reads (CMATE-015/049). */
 export async function registerSettings(
   ctx: PluginContext<CastMateContract>,
-): Promise<{ maxStreams: () => number; ffmpegPath: () => string }> {
+): Promise<{ maxStreams: () => number; ffmpegPath: () => string; idleTimeoutMinutes: () => number }> {
   const settings = await ctx.settings.register([
     {
       key: "maxStreams",
@@ -190,6 +193,14 @@ export async function registerSettings(
       defaultValue: 4000,
     },
     {
+      key: "idleTimeoutMinutes",
+      name: "Auto-stop after idle minutes",
+      description:
+        "Stops a stream after this many minutes without MediaMTX ingest (0 disables the timeout).",
+      type: "number" as const,
+      defaultValue: DEFAULT_IDLE_TIMEOUT_MINUTES,
+    },
+    {
       key: "defaultProtocol",
       name: "Default ingest protocol",
       description: "Protocol suggested to streamers.",
@@ -204,6 +215,8 @@ export async function registerSettings(
   return {
     maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
     ffmpegPath: () => String(settings.get("ffmpegPath") ?? "ffmpeg"),
+    idleTimeoutMinutes: () =>
+      Number(settings.get("idleTimeoutMinutes") ?? DEFAULT_IDLE_TIMEOUT_MINUTES),
   };
 }
 
@@ -216,6 +229,7 @@ export async function createRuntime(
   options: {
     maxStreams: () => number;
     ffmpegPath: () => string;
+    idleTimeoutMinutes?: () => number;
     mediaMtx?: MediaMtxConfig;
   },
 ): Promise<CastMateRuntime> {
@@ -254,6 +268,7 @@ export async function createRuntime(
     voice: ctx.voice,
     ffmpegPath: options.ffmpegPath(),
     maxStreams: options.maxStreams,
+    idleTimeoutMinutes: options.idleTimeoutMinutes,
     channelIdForUser,
   };
   const manager = new StreamManager(managerDeps);
@@ -273,6 +288,7 @@ export async function createRuntime(
       return error === undefined;
     },
     listActivePaths: () => listActivePaths(mediaMtx),
+    idleTimeoutMinutes: options.idleTimeoutMinutes,
   };
 
   const unsubscribers: Array<() => void> = [];
@@ -303,6 +319,7 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   const runtime = await createRuntime(ctx, {
     maxStreams: settings.maxStreams,
     ffmpegPath: settings.ffmpegPath,
+    idleTimeoutMinutes: settings.idleTimeoutMinutes,
   });
   registerStreamCommands(ctx, runtime.actionDeps);
   registerActions(ctx, runtime.actionDeps);

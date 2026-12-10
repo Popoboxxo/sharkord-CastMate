@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2
+
+### Added
+
+- Setting `idleTimeoutMinutes` (number, default 5, 0 = disabled): a stream whose
+  MediaMTX path reports no active publisher (path missing, or no publisher
+  source and no advancing received bytes) is stopped after that many minutes,
+  through the same stop path `/castmate-stop` uses. The log message states that
+  MediaMTX reported no ingest and after how many minutes - never "live". The
+  idle bookkeeping is cleared when ingest resumes and on plugin unload.
+- Fullscreen viewer on the Streams page: every row has a "Watch" action that
+  opens an HLS overlay (`http://<host>:8888/<path>/index.m3u8`, host/port from
+  `publishHost` / `hlsHost` and `hlsPort` / `MEDIAMTX_HLS_PORT`), with a close
+  button and Esc handling. A playlist that does not load is shown as an error
+  line with the URL instead of a silent black box.
+
 ## 0.1.1
 
 ### Fixed

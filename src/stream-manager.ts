@@ -60,7 +60,7 @@ export interface StreamManagerDeps {
   registry: StreamRegistry;
   /** Reads live paths from MediaMTX; never throws. */
   listActivePaths: (config: MediaMtxConfig) => Promise<{
-    paths: Array<{ name: string; source?: string | null; readers?: number }>;
+    paths: Array<{ name: string; source?: string | null; readers?: number; bytesReceived?: number }>;
     error?: string;
   }>;
   /** Resolves a registration by path, to map ingest paths to users. */
@@ -83,6 +83,12 @@ export interface StreamManagerDeps {
   ffmpegPath?: string;
   /** Clock, injectable for tests. */
   now?: () => number;
+  /**
+   * Idle timeout in minutes (S3). 0 or missing = disabled (the pre-0.1.2
+   * behaviour, immediate stop when MediaMTX no longer lists the path). Read on
+   * every poll so a settings change applies without a reload.
+   */
+  idleTimeoutMinutes?: () => number;
   /** Channel limit read from settings; default 6 (CMATE-015). */
   maxStreams?: () => number;
   /** The voice channel a user is connected to, from the host's voice state. */
@@ -153,6 +159,12 @@ export class StreamManager {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
   private closed = false;
+  /**
+   * Idle tracking per bridged path (S3): since when MediaMTX reports no
+   * advancing ingest, and the byte counter seen last. Only entries for
+   * bridged paths exist; resuming ingest deletes the entry.
+   */
+  private idle = new Map<string, { since: number; lastBytes?: number }>();
 
   constructor(private readonly deps: StreamManagerDeps) {}
 
@@ -222,11 +234,37 @@ export class StreamManager {
       const live = new Set(paths.map((p) => p.name));
       this.debug(`CastMate: MediaMTX reports ${live.size} live path(s)`);
 
-      // Paths that went away: tear their bridges down.
+      const timeoutMinutes = this.idleTimeoutMinutes();
+
+      // Paths that went away: tear their bridges down. With an idle timeout
+      // they first stay up for the timeout (see trackIdle), so a short
+      // reconnect of OBS does not kill the stream; without one the old
+      // behaviour (stop on the next poll) is kept.
       for (const entry of this.deps.registry.listAll()) {
-        if (!live.has(entry.path) && this.running.has(entry.path)) {
+        if (!live.has(entry.path) && this.running.has(entry.path) && timeoutMinutes <= 0) {
           this.info(`CastMate: ingest for ${entry.path} ended, stopping stream`);
           await this.stopByPath(entry.path, "ingest ended");
+        }
+      }
+
+      // Idle timeout: a bridged path without an active publisher is stopped
+      // after `idleTimeoutMinutes`, through the same stop path /castmate-stop
+      // uses. The message states what MediaMTX reported, never "live".
+      if (timeoutMinutes > 0) {
+        const byName = new Map(paths.map((p) => [p.name, p]));
+        const now = this.clock();
+        for (const entry of this.deps.registry.listAll()) {
+          if (!this.running.has(entry.path)) continue;
+          const publisherLive = this.hasActivePublisher(byName.get(entry.path));
+          const idleFor = this.trackIdle(entry.path, publisherLive, byName.get(entry.path)?.bytesReceived, now);
+          if (idleFor === undefined || idleFor < timeoutMinutes * 60_000) continue;
+          this.info(
+            `CastMate: MediaMTX reported no ingest for ${entry.path} for ${timeoutMinutes} minute(s), stopping stream`,
+          );
+          await this.stopByPath(
+            entry.path,
+            `no ingest for ${timeoutMinutes} minute(s) - MediaMTX reported no active publisher`,
+          );
         }
       }
 
@@ -369,6 +407,49 @@ export class StreamManager {
     return this.deps.channelIdForUser;
   }
 
+  /** Injected clock (tests drive the idle timeout with it). */
+  private clock(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  /** Configured idle timeout in minutes, sanitized: 0 = disabled. */
+  private idleTimeoutMinutes(): number {
+    const value = Number(this.deps.idleTimeoutMinutes?.() ?? 0);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  /**
+   * MediaMTX evidence that a publisher is still pushing on a path: the path is
+   * listed AND reports source "publisher". A missing path or a path without
+   * a publisher source is no ingest, whatever the registry says.
+   */
+  private hasActivePublisher(pathInfo?: { source?: string | null }): boolean {
+    return pathInfo !== undefined && (pathInfo.source ?? "") === "publisher";
+  }
+
+  /**
+   * Updates the idle bookkeeping for one bridged path and returns how long it
+   * has been idle in ms (undefined while ingest is live).
+   *
+   * Ingest is considered resumed when the publisher source is back - or when
+   * the received-byte counter advanced since the last poll (a publisher that
+   * omits `source` still moves bytes). The entry is deleted on resume, so the
+   * next outage starts counting from zero.
+   */
+  private trackIdle(path: string, publisherLive: boolean, bytes: number | undefined, now: number): number | undefined {
+    const previous = this.idle.get(path);
+    const bytesAdvanced = bytes !== undefined && previous?.lastBytes !== undefined && bytes > previous.lastBytes;
+    if (publisherLive || bytesAdvanced) {
+      this.idle.delete(path);
+      return undefined;
+    }
+    const since = previous?.since ?? now;
+    this.idle.set(path, { since, lastBytes: bytes ?? previous?.lastBytes });
+    // One poll interval of slack: the timeout fires on the first poll at or
+    // after the limit, not a whole interval later.
+    return now - since + POLL_INTERVAL_MS;
+  }
+
   /**
    * Asks MediaMTX whether the path is really live before anything is bridged.
    *
@@ -499,6 +580,7 @@ export class StreamManager {
   async stopByPath(path: string, reason = "requested"): Promise<boolean> {
     const running = this.running.get(path);
     this.running.delete(path);
+    this.idle.delete(path);
     const entry = this.deps.registry.remove(path);
     if (!running && !entry) return false;
 
@@ -550,6 +632,7 @@ export class StreamManager {
       await this.stopByPath(entry.path, "plugin unloaded");
     }
     this.running.clear();
+    this.idle.clear();
     this.deps.registry.clear();
   }
 }

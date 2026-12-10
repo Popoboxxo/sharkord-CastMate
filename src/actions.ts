@@ -16,6 +16,7 @@
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
 import type { Logger, StreamManager } from "./stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "./types";
+import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
 
 /** One line for a caught error: message only, never a stack or payload. */
 function describe(err: unknown): string {
@@ -39,8 +40,33 @@ export interface ActionDeps {
    * filtered by it: the registry alone is never evidence that a stream is live.
    */
   listActivePaths?: () => Promise<{ paths: Array<{ name: string }>; error?: string }>;
+  /** Idle timeout in minutes (0 = disabled), echoed in the status answer. */
+  idleTimeoutMinutes?: () => number;
   /** Plugin logger; optional so tests can omit it. */
   logger?: Logger;
+}
+
+/**
+ * The public HLS base for the viewer: `hlsHost` when set (it may carry a
+ * scheme and port), otherwise the publish host - the one host users already
+ * know from their OBS settings. Port: an explicit one in the host wins,
+ * otherwise `hlsPort` (default 8888). No secret is involved.
+ */
+export function viewerBase(mediaMtx: MediaMtxConfig): { host: string; port: number } {
+  return {
+    host: mediaMtx.hlsHost ?? mediaMtx.publishHost,
+    port: mediaMtx.hlsPort ?? DEFAULT_HLS_PORT,
+  };
+}
+
+/** HLS playlist URL of one path, or undefined instead of throwing. */
+export function hlsUrlFor(mediaMtx: MediaMtxConfig, path: string): string | undefined {
+  const base = viewerBase(mediaMtx);
+  try {
+    return buildHlsUrl({ host: base.host, port: base.port, path });
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -93,6 +119,9 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
             // MediaMTX readers count is the real viewer number; the registry
             // does not track it, so 0 until the next poll fills it.
             viewers: 0,
+            // HLS playlist for the fullscreen viewer; omitted when the
+            // configured host cannot form a URL (the page then says so).
+            hlsUrl: hlsUrlFor(deps.mediaMtx, entry.path),
           })),
         )
       ).filter((stream) => !livePaths || livePaths.has(stream.path))
@@ -105,6 +134,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
     voiceReady,
     activeStreams: streams.length,
     maxStreams: registry.maxStreams(),
+    idleTimeoutMinutes: deps.idleTimeoutMinutes?.() ?? 0,
     own:
       ownEntry && ownLive
         ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol }
