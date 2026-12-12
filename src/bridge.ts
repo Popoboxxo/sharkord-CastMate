@@ -81,11 +81,15 @@ export function buildFfmpegArgs(options: BridgeOptions): string[] {
     `rtp://${targets.host}:${targets.videoPort}?pkt_size=1200`,
   ];
 
-  // Audio: opus is copied; if OBS sent AAC this fails loudly in the log
-  // instead of silently dropping the track.
+  // Audio: the channel router advertises opus, MediaMTX carries whatever OBS
+  // sent (AAC in practice). Copying it produced RTP labelled opus with AAC
+  // payloads - the video played, the sound was silence. So: transcode.
   args.push(
     "-map", "0:a:0",
-    "-c:a", "copy",
+    "-c:a", "libopus",
+    "-b:a", "96k",
+    "-ar", "48000",
+    "-ac", "2",
     "-vn",
     "-f", "rtp",
     "-payload_type", String(targets.audioPayloadType),

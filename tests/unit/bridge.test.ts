@@ -23,7 +23,7 @@ const targets = {
 };
 
 describe("buildFfmpegArgs", () => {
-  it("pulls from MediaMTX over RTSP and copies both tracks to RTP", () => {
+  it("copies video and transcodes audio to opus", () => {
     const args = buildFfmpegArgs({ mediaMtx, path: "live/1-alice", targets });
     expect(args).toEqual([
       "-hide_banner",
@@ -37,7 +37,12 @@ describe("buildFfmpegArgs", () => {
       "-payload_type", "102",
       "rtp://127.0.0.1:40000?pkt_size=1200",
       "-map", "0:a:0",
-      "-c:a", "copy",
+      // MediaMTX carries AAC, the router advertises opus: copy would send AAC
+      // payloads under an opus declaration, which plays as silence.
+      "-c:a", "libopus",
+      "-b:a", "96k",
+      "-ar", "48000",
+      "-ac", "2",
       "-vn",
       "-f", "rtp",
       "-payload_type", "111",
@@ -45,7 +50,7 @@ describe("buildFfmpegArgs", () => {
     ]);
   });
 
-  it("never transcodes (always -c copy)", () => {
+  it("never re-encodes video (video stays -c copy)", () => {
     const args = buildFfmpegArgs({ mediaMtx, path: "live/2-bob", targets });
     const copyIndex = args.indexOf("-c");
     expect(args[copyIndex + 1]).toBe("copy");
