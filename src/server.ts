@@ -31,7 +31,42 @@ import { listActivePaths } from "./platform";
 import { loadStore } from "./store";
 import { StreamRegistry } from "./stream-registry";
 import { StreamManager, type StreamManagerDeps } from "./stream-manager";
-import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig } from "./types";
+import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig, type MediaMtxPath } from "./types";
+import { spawn as nodeSpawn } from "node:child_process";
+import { Readable } from "node:stream";
+import type { SpawnFn } from "./bridge";
+
+/**
+ * The host side of `SpawnFn`: a real ffmpeg process.
+ *
+ * The manager is deliberately host-free so it can be unit tested; the actual
+ * process creation lives here. Without this wiring every bridge stopped at
+ * "No process spawner available." right after the codec check passed.
+ */
+const hostSpawn: SpawnFn = (cmd, options) => {
+  const [bin, ...args] = cmd;
+  const child = nodeSpawn(bin, args, {
+    stdio: [options.stdin, options.stdout, options.stderr],
+  });
+  const exited = new Promise<number>((resolve) => {
+    child.on("exit", (code) => resolve(code ?? 0));
+    child.on("error", () => resolve(-1));
+  });
+  return {
+    pid: child.pid ?? -1,
+    kill: (signal?: number | string) => {
+      try {
+        child.kill(signal as NodeJS.Signals | number | undefined);
+      } catch {
+        // already gone
+      }
+    },
+    exited,
+    stderr: child.stderr
+      ? (Readable.toWeb(child.stderr) as unknown as ReadableStream<Uint8Array>)
+      : null,
+  };
+};
 
 /** Default cap when the setting is missing (CMATE-015). */
 const DEFAULT_MAX_STREAMS = 6;
@@ -245,6 +280,9 @@ export async function createRuntime(
     mediaMtx,
     registry,
     listActivePaths,
+    // The bridge needs a real process: ffmpeg. Until this was wired the chain
+    // died at "No process spawner available." after the codec check passed.
+    spawn: hostSpawn,
     findRegistrationByPath: async (path) => {
       const store = await loadStore(ctx.dataPath);
       const reg = Object.values(store.users).find((r) => r.path === path);

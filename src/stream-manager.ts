@@ -26,7 +26,7 @@
 
 import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from "./bridge";
 import { StreamRegistry } from "./stream-registry";
-import type { MediaMtxConfig, StreamEntry } from "./types";
+import type { MediaMtxConfig, MediaMtxPath, StreamEntry } from "./types";
 
 /** The slice of mediasoup `router.rtpCapabilities` the bridge depends on. */
 interface RouterCapabilities {
@@ -108,7 +108,7 @@ export interface StreamManagerDeps {
   registry: StreamRegistry;
   /** Reads live paths from MediaMTX; never throws. */
   listActivePaths: (config: MediaMtxConfig) => Promise<{
-    paths: Array<{ name: string; source?: string | null; readers?: number }>;
+    paths: Array<{ name: string; source?: MediaMtxPath["source"]; readers?: number }>;
     error?: string;
   }>;
   /** Resolves a registration by path, to map ingest paths to users. */
