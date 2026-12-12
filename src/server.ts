@@ -32,9 +32,33 @@ import { loadStore } from "./store";
 import { StreamRegistry } from "./stream-registry";
 import { StreamManager, type StreamManagerDeps } from "./stream-manager";
 import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig, type MediaMtxPath } from "./types";
-import { spawn as nodeSpawn } from "node:child_process";
+import { spawn as nodeSpawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import type { SpawnFn } from "./bridge";
+
+/**
+ * Kills bridge ffmpeg processes that no instance tracks any more.
+ *
+ * A plugin toggle or a crash can orphan them: they keep reading the MediaMTX
+ * path, so the fresh instance bridges the same path again. Two bridges mean two
+ * external streams and two channel tiles, and the client's producer is torn
+ * down on every restart - it plays for a second, then goes black.
+ *
+ * Matching is on the RTSP source URL, which only bridge processes carry; the
+ * host process itself never contains it.
+ */
+async function killOrphanBridges(_config: MediaMtxConfig): Promise<void> {
+  // "-payload_type" appears only in our bridge ffmpeg (the OBS publisher uses
+  // -f flv), so the pattern cannot hit the host or a publisher.
+  const pattern = "-payload_type";
+  try {
+    const res = spawnSync("pkill", ["-f", pattern], { stdio: "ignore" });
+    // exit 1 means "nothing matched", which is the normal case
+    if (res.status === 1) return;
+  } catch {
+    // pkill missing on the host: not fatal, the poller still guards duplicates
+  }
+}
 
 /**
  * The host side of `SpawnFn`: a real ffmpeg process.
@@ -353,8 +377,13 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
 
   registerStreamCommands(ctx, runtime.actionDeps);
   registerActions(ctx, runtime.actionDeps);
-  runtime.manager.startPolling();
+  // Self-healing before the first tick: a previous instance (or a crash) can
+  // leave ffmpeg bridges behind. They keep holding the same MediaMTX paths, so
+  // the poller bridges again - two streams, two tiles, and the client loses its
+  // producer every few seconds ("two tiles streamed briefly"). Kill them first.
+  await killOrphanBridges(deps.mediaMtx);
 
+  runtime.manager.startPolling();
   // The ingest config lists registered paths only; a failure here must not
   // stop the plugin (CMATE-026).
   try {
