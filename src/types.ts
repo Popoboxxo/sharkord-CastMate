@@ -54,8 +54,15 @@ export interface MediaMtxPath {
   name: string;
   ready?: boolean;
   readerCount?: number;
-  /** "publisher" while an encoder is pushing, null when idle. */
-  source?: string | null;
+  /**
+   * Who publishes on this path.
+   *
+   * MediaMTX 0.x reported the string "publisher"; 1.x replaced it with an
+   * object such as `{ type: "rtmpConn", id: "…" }`. Comparing against the
+   * string therefore matched nothing on 1.x, which silently emptied every
+   * "is anything publishing?" answer.
+   */
+  source?: string | { type?: string; id?: string } | null;
   /** Bytes in/out, used for the viewer count heuristic of S2. */
   bytesReceived?: number;
   readers?: number;
