@@ -137,7 +137,7 @@ describe("castmate-status", () => {
     expect(answer).toContain("WARNING: MediaMTX: authMethod internal + user any");
   });
 
-  it("marks the own stream live when the path is active", async () => {
+  it("calls an active path 'ingest only', never 'live' (a publisher is not a stream)", async () => {
     const d = deps({
       probe: async (_cfg, paths) => ({
         reachable: true,
@@ -147,7 +147,27 @@ describe("castmate-status", () => {
       }),
     });
     await issueSecret({ dataPath: d.dataPath, userId: 1, displayName: async () => "A" });
-    expect(await handleStatus(d, 1)).toContain("Your stream: live");
+    const answer = await handleStatus(d, 1);
+    // Requirement changed: an active MediaMTX path proves a publisher, not a
+    // stream in a channel. The old text claimed "live" for exactly that state,
+    // which is how the card stayed green while nobody could see anything.
+    expect(answer).toContain("ingest only");
+    expect(answer).not.toContain("Your stream: live");
+  });
+
+  it("says live only when the bridge is running", async () => {
+    const d = deps({
+      probe: async (_cfg, paths) => ({ reachable: true, authPerPath: true, warnings: [], activePaths: paths }),
+      isBridged: () => true,
+    });
+    await issueSecret({ dataPath: d.dataPath, userId: 1, displayName: async () => "A" });
+    expect(await handleStatus(d, 1)).toContain("Your stream: live in your voice channel");
+  });
+
+  it("says offline when nobody publishes and nothing is bridged", async () => {
+    const d = deps({ probe: async () => ({ reachable: true, authPerPath: true, warnings: [], activePaths: [] }) });
+    await issueSecret({ dataPath: d.dataPath, userId: 1, displayName: async () => "A" });
+    expect(await handleStatus(d, 1)).toContain("Your stream: offline");
   });
 
   it("passes only the caller's path to the probe", async () => {

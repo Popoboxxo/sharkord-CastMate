@@ -271,6 +271,11 @@ export async function createRuntime(
       const { paths, error } = await listActivePaths(mediaMtx);
       return error === undefined && paths.length >= 0;
     },
+    // "Is OBS pushing right now?" - asked of MediaMTX, not of our own bookkeeping.
+    isPathReady: async (path: string) => {
+      const { paths, error } = await listActivePaths(mediaMtx);
+      return error === undefined && paths.some((p) => p.name === path);
+    },
   };
 
   const unsubscribers: Array<() => void> = [];
@@ -295,13 +300,19 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   ctx.ui.enable();
 
   const deps = createDeps(ctx);
-  registerCommands(ctx, deps);
 
   const settings = await registerSettings(ctx);
   const runtime = await createRuntime(ctx, {
     maxStreams: settings.maxStreams,
     ffmpegPath: settings.ffmpegPath,
   });
+  // `/castmate-status` must answer the same truth as the card: a path that is
+  // only ingesting is not live. The manager owns that knowledge, so it is
+  // handed to the command deps before anything registers (commands are
+  // registered after the runtime exists).
+  deps.isBridged = (path: string) => runtime.manager.isBridged(path);
+  registerCommands(ctx, deps);
+
   registerStreamCommands(ctx, runtime.actionDeps);
   registerActions(ctx, runtime.actionDeps);
   runtime.manager.startPolling();

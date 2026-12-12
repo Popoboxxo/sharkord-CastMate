@@ -34,6 +34,13 @@ export interface ActionDeps {
   displayName: (userId: number) => Promise<string>;
   /** MediaMTX reachability, never throws. */
   isMediaMtxReachable: () => Promise<boolean>;
+  /**
+   * True when MediaMTX currently has a publisher on that path.
+   *
+   * Optional so the older mocks keep working; without it the status can only
+   * report "offline", never invent "ingest".
+   */
+  isPathReady?: (path: string) => Promise<boolean>;
   /** Plugin logger; optional so tests can omit it. */
   logger?: Logger;
 }
@@ -61,12 +68,34 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   const channelId = await deps.channelIdForUser(userId);
   const path = await deps.pathForUser(userId);
   const registry = deps.manager.registry;
-  const ownEntry = registry.ownerStream(userId);
   const reachable = await deps.isMediaMtxReachable();
 
   // A voice channel without a runtime is an expected state, not an error:
   // the user is in a channel but no voice session is active there.
   const voiceReady = channelId === undefined ? false : voiceRuntimeOpen(deps, channelId);
+
+  // "Live" is an assertion about the channel, never about a leftover row.
+  // A registry entry only counts while its bridge is alive *and* it belongs to
+  // the channel the caller is in right now. Anything else is a ghost: the row
+  // survives when a reconnect-looping publisher keeps MediaMTX "ready" (the
+  // poller never sees the path vanish) or when the user changed channels. It
+  // is dropped here so the card cannot promise a stream nobody can see.
+  const candidate = registry.ownerStream(userId);
+  const bridged =
+    candidate !== undefined &&
+    channelId !== undefined &&
+    candidate.channelId === channelId &&
+    deps.manager.isBridged(candidate.path);
+  if (candidate && !bridged) registry.remove(candidate.path);
+  const ownEntry = bridged ? candidate : undefined;
+
+  // An ingress without a bridge is its own state - OBS is pushing, nobody sees
+  // it - and it is exactly the case that used to be reported as "live".
+  const ingest =
+    ownEntry === undefined && path !== undefined && reachable
+      ? await (deps.isPathReady?.(path) ?? Promise.resolve(false))
+      : false;
+  const ownState: StatusSnapshot["ownState"] = ownEntry ? "live" : ingest ? "ingest" : "offline";
 
   const streams = channelId
     ? await Promise.all(
@@ -89,6 +118,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
     activeStreams: channelId ? registry.countForChannel(channelId) : 0,
     maxStreams: registry.maxStreams(),
     own: ownEntry ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol } : null,
+    ownState,
     streams,
     mediaMtxReachable: reachable,
   };
@@ -101,6 +131,10 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
     };
   }
   if (!channelId) snapshot.hint = "Join a voice channel to stream or watch.";
+  else if (ownState === "ingest")
+    snapshot.hint = path
+      ? `Ingest running on ${displayPath(path)} - not in this channel yet. Start it to bring it in.`
+      : "Ingest running, but not in this channel yet.";
   else if (!voiceReady) snapshot.hint = "Voice in this channel is idle - start a voice session to go live.";
   else if (!reachable) snapshot.hint = "MediaMTX is not reachable - the ingest sidecar may be down.";
   return snapshot;

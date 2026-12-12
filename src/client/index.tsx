@@ -36,6 +36,8 @@ export interface StatusSnapshot {
   activeStreams: number;
   maxStreams: number;
   own: { path: string; startedAt: number; protocol: string } | null;
+  /** "live" = bridged into the caller's channel, "ingest" = publisher only. */
+  ownState?: "offline" | "ingest" | "live";
   streams: Array<{
     path: string;
     userId: number;
@@ -201,24 +203,33 @@ export function CastMateSettings() {
 export function CastMateCard() {
   const channelId = useVoiceChannelId();
   const [status, refresh] = useStatus(5000);
-  const live = status.own !== null;
+  // Three states, because "ingest running" is not "live in the channel": the
+  // old single flag lit the dot for any registry row, which is how a dead
+  // bridge kept the card green while nobody could see anything.
+  const state = status.ownState ?? (status.own !== null ? "live" : "offline");
+  const live = state === "live";
+  const ingest = state === "ingest";
 
   const primary = async () => {
     await callAction(live ? "stop" : "start", {});
     refresh();
   };
 
+  const dotColor = live ? tokens.live : ingest ? tokens.accent : tokens.textFaint;
+  const label = live
+    ? `Live: ${status.own?.path}`
+    : ingest
+      ? "Ingest only - not in the channel"
+      : status.mediaMtxReachable
+        ? "Idle - ready to stream"
+        : "Idle - MediaMTX unreachable";
+  const actionLabel = live ? "Stop stream" : ingest ? "Show in channel" : "Go live";
+
   return (
     <Card title="CastMate" icon="🎥">
       <div style={{ display: "flex", alignItems: "center", gap: tokens.gap, marginBottom: "8px" }}>
-        <StatusDot color={live ? tokens.live : tokens.textFaint} pulse={live} />
-        <span style={{ fontSize: tokens.fontSm, color: tokens.textMuted }}>
-          {live
-            ? `Live: ${status.own?.path}`
-            : status.mediaMtxReachable
-              ? "Idle - ready to stream"
-              : "Idle - MediaMTX unreachable"}
-        </span>
+        <StatusDot color={dotColor} pulse={live} />
+        <span style={{ fontSize: tokens.fontSm, color: tokens.textMuted }}>{label}</span>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: tokens.gap, marginBottom: "10px" }}>
         <Badge icon="👥" tone="muted">
@@ -238,7 +249,7 @@ export function CastMateCard() {
         disabled={!live && channelId === undefined}
         onClick={() => void primary()}
       >
-        {live ? "Stop stream" : "Go live"}
+        {actionLabel}
       </Button>
     </Card>
   );

@@ -335,6 +335,21 @@ export class StreamManager {
     }
   }
 
+  /**
+   * True only when a bridge for this path is actually alive right now.
+   *
+   * A registry row is bookkeeping; it can outlive its ffmpeg, its producers or
+   * its voice stream (a publisher that reconnect-loops keeps MediaMTX "ready",
+   * so the poller never sees the path disappear and never tears the row down).
+   * Status answers must therefore ask the manager, not the registry: process,
+   * producers and stream all have to be present for "live".
+   */
+  isBridged(path: string): boolean {
+    const running = this.running.get(path);
+    if (!running) return false;
+    return Boolean(running.ffmpeg && (running.video || running.audio) && running.stream);
+  }
+
   /** Optional hook the host context provides: channel of a user. */
   private get channelIdForUserHook(): ((userId: number) => Promise<number | undefined>) | undefined {
     return this.deps.channelIdForUser;

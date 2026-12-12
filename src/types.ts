@@ -159,6 +159,15 @@ export interface StatusSnapshot {
   maxStreams: number;
   /** The caller's own stream, if one is running. */
   own: { path: string; startedAt: number; protocol: StreamEntry["protocol"] } | null;
+  /**
+   * Three-state truth for the caller's own stream, so the UI never claims a
+   * stream nobody can see:
+   * - "live"    -> a bridge runs and sits in the caller's current channel,
+   * - "ingest"  -> MediaMTX has a publisher on the path, but nothing is
+   *                bridged into a channel (OBS is pushing, no one watches),
+   * - "offline" -> neither.
+   */
+  ownState: "offline" | "ingest" | "live";
   /** Every stream in the caller's channel, for the Streams page. */
   streams: Array<{
     path: string;

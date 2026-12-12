@@ -27,6 +27,13 @@ export interface HandlerDeps {
   now?: () => number;
   /** Checks a permission (ctx.permissions.userCan); injected by commands.ts. */
   hasPermission: (userId: number, permission: string) => Promise<boolean>;
+  /**
+   * True when the path is currently bridged into a voice channel.
+   *
+   * Optional: without it a status answer stays honest ("ingest only") instead
+   * of claiming a live stream it cannot verify.
+   */
+  isBridged?: (path: string) => boolean;
 }
 
 /** castmate-me: path + secret existence, never the secret itself. */
@@ -92,10 +99,16 @@ export async function handleStatus(deps: HandlerDeps, userId: number): Promise<s
   lines.push(`Per-path auth: ${probe.authPerPath ? "ok" : "NOT verified"}`);
   for (const warning of probe.warnings) lines.push(`WARNING: ${warning}`);
   if (reg) {
+    // "live" belongs to the channel, not to the ingest: MediaMTX can hold a
+    // path ready for a publisher that nobody watches or bridges.
+    const bridged = deps.isBridged?.(reg.path) ?? false;
+    const ingesting = probe.activePaths.includes(reg.path);
     lines.push(
-      probe.activePaths.includes(reg.path)
-        ? "Your stream: live"
-        : "Your stream: not live",
+      bridged
+        ? "Your stream: live in your voice channel"
+        : ingesting
+          ? "Your stream: ingest only - not in a channel (run /castmate-watch inside the voice channel)"
+          : "Your stream: offline (no publisher on your path)",
     );
   }
   return lines.join("\n");

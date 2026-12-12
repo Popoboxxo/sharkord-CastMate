@@ -63,6 +63,22 @@ export class StreamRegistry {
     return undefined;
   }
 
+  /**
+   * The caller's entry restricted to one channel.
+   *
+   * `ownerStream` alone is not enough for a status answer: an entry can survive
+   * from a channel the user has left, and then the UI claims a stream in a
+   * channel it never reaches. With `channelId` given, only an entry that
+   * belongs to that channel counts; `undefined` means "no channel", so nothing
+   * matches and the caller reads as offline instead of live somewhere else.
+   */
+  ownerStreamIn(userId: number, channelId?: number): StreamEntry | undefined {
+    if (channelId === undefined) return undefined;
+    for (const entry of this.streams.values())
+      if (entry.userId === userId && entry.channelId === channelId) return entry;
+    return undefined;
+  }
+
   /** All streams in one channel, oldest first. */
   listChannel(channelId: number): StreamEntry[] {
     return [...this.streams.values()]
