@@ -302,7 +302,7 @@ export class StreamManager {
         message: "Join a voice channel first - CastMate streams into the voice channel you are in.",
       };
     }
-    if (this.deps.registry.has(path)) {
+    if (this.deps.registry.has(path) || this.running.has(path)) {
       return { ok: false, reason: "duplicate", message: `A stream for ${path} is already running.` };
     }
     if (this.deps.registry.ownerStream(userId)) {

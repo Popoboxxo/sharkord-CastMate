@@ -81,12 +81,18 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   // poller never sees the path vanish) or when the user changed channels. It
   // is dropped here so the card cannot promise a stream nobody can see.
   const candidate = registry.ownerStream(userId);
+  // Grace period: a fresh row belongs to a bridge that is still attaching
+  // (ffmpeg spawn, plain transport, produce). Pruning it in that window would
+  // let the poller and the manual start bridge the same path twice - which is
+  // how one stream ended up as two tiles in the channel.
+  const entryAge = candidate ? Date.now() - candidate.startedAt : 0;
+  const stale = candidate !== undefined && entryAge > 60_000;
   const bridged =
     candidate !== undefined &&
     channelId !== undefined &&
     candidate.channelId === channelId &&
     deps.manager.isBridged(candidate.path);
-  if (candidate && !bridged) registry.remove(candidate.path);
+  if (candidate && !bridged && stale) registry.remove(candidate.path);
   const ownEntry = bridged ? candidate : undefined;
 
   // An ingress without a bridge is its own state - OBS is pushing, nobody sees
