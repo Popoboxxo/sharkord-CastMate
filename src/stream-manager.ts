@@ -28,6 +28,55 @@ import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from ".
 import { StreamRegistry } from "./stream-registry";
 import type { MediaMtxConfig, StreamEntry } from "./types";
 
+/** The slice of mediasoup `router.rtpCapabilities` the bridge depends on. */
+interface RouterCapabilities {
+  codecs?: Array<{
+    mimeType?: string;
+    preferredPayloadType?: number;
+    payloadType?: number;
+    clockRate?: number;
+    channels?: number;
+    parameters?: Record<string, unknown>;
+  }>;
+}
+
+/** A codec entry shaped for `plain.produce({ rtpParameters: { codecs } })`. */
+interface CodecChoice {
+  payloadType: number;
+  clockRate: number;
+  channels?: number;
+  parameters?: Record<string, unknown>;
+}
+
+/**
+ * Picks the channel router's own codec entry instead of guessing a PT.
+ *
+ * mediasoup validates a producer against `router.rtpCapabilities` and rejects
+ * anything else with "unsupported codec [mimeType:video/H264,
+ * payloadType:102]" - which is exactly what MediaMTX's PT 102 hit on this
+ * router. Empty capabilities (unit-test mocks) keep the historical defaults so
+ * a mock does not have to describe the whole SDP.
+ */
+function pickCodec(
+  caps: RouterCapabilities,
+  mimeType: string,
+  fallback: CodecChoice,
+): CodecChoice {
+  const wanted = mimeType.toLowerCase();
+  const entry = (caps.codecs ?? []).find(
+    (c) => String(c.mimeType ?? "").toLowerCase() === wanted,
+  );
+  if (!entry) return fallback;
+  const payloadType = entry.preferredPayloadType ?? entry.payloadType;
+  if (payloadType === undefined) return fallback;
+  return {
+    payloadType,
+    clockRate: entry.clockRate ?? fallback.clockRate,
+    channels: entry.channels ?? fallback.channels,
+    parameters: entry.parameters ?? fallback.parameters,
+  };
+}
+
 /** How often the MediaMTX path list is polled (ms). Not a busy loop. */
 export const POLL_INTERVAL_MS = 4000;
 
@@ -382,6 +431,14 @@ export class StreamManager {
     });
     running.plain = plain;
 
+    // The payload type has to be one the channel router advertises. MediaMTX
+    // sends H.264 as PT 102, the router usually offers 96-101 - produce() then
+    // fails with "unsupported codec [mimeType:video/H264, payloadType:102]",
+    // which is what kept every bridge from starting.
+    const caps = (router.rtpCapabilities ?? {}) as RouterCapabilities;
+    const videoCodec = pickCodec(caps, "video/h264", { payloadType: 102, clockRate: 90000 });
+    const audioCodec = pickCodec(caps, "audio/opus", { payloadType: 111, clockRate: 48000, channels: 2 });
+
     const videoPort = plain.tuple?.localPort ?? 0;
     // One transport, rtcpMux: mediasoup gives the video RTP on localPort and
     // the audio RTP on the next port. Both are stable for the transport's life.
@@ -391,14 +448,14 @@ export class StreamManager {
     running.video = await plain.produce({
       kind: "video",
       rtpParameters: {
-        codecs: [{ mimeType: "video/H264", payloadType: 102, clockRate: 90000 }],
+        codecs: [{ mimeType: "video/H264", ...videoCodec }],
         encodings: [{ ssrc: 22222222 }],
       },
     });
     running.audio = await plain.produce({
       kind: "audio",
       rtpParameters: {
-        codecs: [{ mimeType: "audio/opus", payloadType: 111, clockRate: 48000, channels: 2 }],
+        codecs: [{ mimeType: "audio/opus", ...audioCodec }],
         encodings: [{ ssrc: 11111111 }],
       },
     });
@@ -410,8 +467,8 @@ export class StreamManager {
         host: "127.0.0.1",
         videoPort,
         audioPort,
-        videoPayloadType: 102,
-        audioPayloadType: 111,
+        videoPayloadType: videoCodec.payloadType,
+        audioPayloadType: audioCodec.payloadType,
       },
     });
 
