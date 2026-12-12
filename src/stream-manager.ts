@@ -266,7 +266,11 @@ export class StreamManager {
 
       // New publishers: bridge each registered path once.
       for (const path of paths) {
-        if (this.deps.registry.has(path.name)) continue;
+        // Idempotence: a row can vanish (voice runtime closed, user switched
+        // channels) while its bridge is still alive. Without this check every
+        // tick started another bridge for the same path - several external
+        // streams, several black tiles in the channel.
+        if (this.deps.registry.has(path.name) || this.running.has(path.name)) continue;
         const registration = await this.deps.findRegistrationByPath(path.name);
         if (!registration) {
           this.debug(`CastMate: live path ${path.name} has no registration, ignored`);
@@ -440,16 +444,20 @@ export class StreamManager {
     const audioCodec = pickCodec(caps, "audio/opus", { payloadType: 111, clockRate: 48000, channels: 2 });
 
     const videoPort = plain.tuple?.localPort ?? 0;
-    // One transport, rtcpMux: mediasoup gives the video RTP on localPort and
-    // the audio RTP on the next port. Both are stable for the transport's life.
-    const audioPort = videoPort + 1;
-    await plain.connect({ ip: "127.0.0.1", port: videoPort, rtcpPort: audioPort });
+    // One plain transport with rtcpMux listens on ONE RTP port; mediasoup
+    // demultiplexes the streams by SSRC. Both ffmpeg outputs therefore go to
+    // videoPort, and the SSRCs below are the ones ffmpeg is told to use -
+    // otherwise the packets arrive under an SSRC the producer does not know,
+    // which is why the channel tile stayed black while the player worked.
+    const videoSsrc = 22222222;
+    const audioSsrc = 11111111;
+    await plain.connect({ ip: "127.0.0.1", port: videoPort });
 
     running.video = await plain.produce({
       kind: "video",
       rtpParameters: {
         codecs: [{ mimeType: "video/H264", ...videoCodec }],
-        encodings: [{ ssrc: 22222222 }],
+        encodings: [{ ssrc: videoSsrc }],
       },
     });
     running.audio = await plain.produce({
@@ -466,7 +474,9 @@ export class StreamManager {
       targets: {
         host: "127.0.0.1",
         videoPort,
-        audioPort,
+        audioPort: videoPort,
+        videoSsrc,
+        audioSsrc,
         videoPayloadType: videoCodec.payloadType,
         audioPayloadType: audioCodec.payloadType,
       },
@@ -495,7 +505,16 @@ export class StreamManager {
     if (!running && !entry) return false;
 
     try {
-      if (running?.ffmpeg) await running.ffmpeg.stop();
+      if (running?.ffmpeg) {
+        // A killed-but-not-exiting ffmpeg must not block the command that
+        // stopped it: /castmate-stop ran into the 30 s host timeout while the
+        // tiles stayed on screen. Escalate instead of waiting forever.
+        const stopped = await Promise.race([
+          running.ffmpeg.stop().then(() => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4000)),
+        ]);
+        if (!stopped) this.debug(`CastMate: ffmpeg for ${path} did not exit in time, killing it`);
+      }
     } catch (err) {
       this.error(`CastMate: ffmpeg stop failed for ${path}: ${describe(err)}`);
     }

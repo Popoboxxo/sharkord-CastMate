@@ -28,8 +28,15 @@ export interface RtpTargets {
   host: string;
   /** Port for the video track's RTP. */
   videoPort: number;
-  /** Port for the audio track's RTP. */
+  /**
+   * Port for the audio track's RTP. Same as `videoPort` in practice: one plain
+   * transport listens on one port and demultiplexes by SSRC.
+   */
   audioPort: number;
+  /** SSRC mediasoup expects for the video producer (ffmpeg must use it). */
+  videoSsrc?: number;
+  /** SSRC mediasoup expects for the audio producer. */
+  audioSsrc?: number;
   /** Payload type mediasoup announced for the video producer. */
   videoPayloadType: number;
   /** Payload type mediasoup announced for the audio producer. */
@@ -78,12 +85,18 @@ export function buildFfmpegArgs(options: BridgeOptions): string[] {
     "-an",
     "-f", "rtp",
     "-payload_type", String(targets.videoPayloadType),
+    "-ssrc", String(targets.videoSsrc ?? 22222222),
     `rtp://${targets.host}:${targets.videoPort}?pkt_size=1200`,
   ];
 
   // Audio: the channel router advertises opus, MediaMTX carries whatever OBS
   // sent (AAC in practice). Copying it produced RTP labelled opus with AAC
   // payloads - the video played, the sound was silence. So: transcode.
+  //
+  // Both streams go to the SAME port as the video: one plain transport with
+  // rtcpMux listens on a single RTP port and demultiplexes by SSRC. The old
+  // port+1 was a socket nobody read, and the -ssrc keeps ffmpeg from inventing
+  // an SSRC that mediasoup cannot map to the producer (that black-tile bug).
   args.push(
     "-map", "0:a:0",
     "-c:a", "libopus",
@@ -93,7 +106,8 @@ export function buildFfmpegArgs(options: BridgeOptions): string[] {
     "-vn",
     "-f", "rtp",
     "-payload_type", String(targets.audioPayloadType),
-    `rtp://${targets.host}:${targets.audioPort}?pkt_size=1200`,
+    "-ssrc", String(targets.audioSsrc ?? 11111111),
+    `rtp://${targets.host}:${targets.videoPort}?pkt_size=1200`,
   );
 
   return args;
