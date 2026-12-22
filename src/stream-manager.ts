@@ -25,19 +25,31 @@
  */
 
 import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from "./bridge";
+import {
+  BASELINE_31_PROFILE_LEVEL_ID,
+  buildReaderUrl,
+  probeSourceVideo,
+  profileLevelId,
+  profileLevelIdsMatch,
+  resolveFfprobePath,
+  type ProbedVideo,
+} from "./codec-probe";
 import { StreamRegistry } from "./stream-registry";
 import type { MediaMtxConfig, MediaMtxPath, StreamEntry } from "./types";
 
+/** One codec entry of `router.rtpCapabilities`. */
+interface RouterCodec {
+  mimeType?: string;
+  preferredPayloadType?: number;
+  payloadType?: number;
+  clockRate?: number;
+  channels?: number;
+  parameters?: Record<string, unknown>;
+}
+
 /** The slice of mediasoup `router.rtpCapabilities` the bridge depends on. */
 interface RouterCapabilities {
-  codecs?: Array<{
-    mimeType?: string;
-    preferredPayloadType?: number;
-    payloadType?: number;
-    clockRate?: number;
-    channels?: number;
-    parameters?: Record<string, unknown>;
-  }>;
+  codecs?: RouterCodec[];
 }
 
 /** A codec entry shaped for `plain.produce({ rtpParameters: { codecs } })`. */
@@ -74,6 +86,61 @@ function pickCodec(
     clockRate: entry.clockRate ?? fallback.clockRate,
     channels: entry.channels ?? fallback.channels,
     parameters: entry.parameters ?? fallback.parameters,
+  };
+}
+
+/**
+ * Choose the router's H.264 entry for the publisher's bitstream.
+ *
+ * - matching entry for the probed profile/level -> copy mode, exact declaration
+ * - no matching entry, but the router offers Baseline 3.1 -> transcode fallback
+ *   (libx264 baseline) so the declaration is true
+ * - probe failed -> keep the historical behaviour (first H.264 entry) and warn
+ */
+export function selectVideoCodec(
+  caps: RouterCapabilities,
+  probed: ProbedVideo | null,
+): { codec: CodecChoice; transcode: boolean; warning?: string } {
+  const fallback = pickCodec(caps, "video/h264", { payloadType: 102, clockRate: 90000 });
+  const entries = (caps.codecs ?? []).filter(
+    (c) => String(c.mimeType ?? "").toLowerCase() === "video/h264",
+  );
+  const toChoice = (entry: RouterCodec): CodecChoice => ({
+    payloadType: entry.preferredPayloadType ?? entry.payloadType ?? fallback.payloadType,
+    clockRate: entry.clockRate ?? fallback.clockRate,
+    channels: entry.channels ?? fallback.channels,
+    parameters: entry.parameters ?? fallback.parameters,
+  });
+
+  if (entries.length === 0) return { codec: fallback, transcode: false };
+
+  const declared = probed?.profile ? profileLevelId(probed.profile, probed.level) : null;
+  if (!declared) {
+    return {
+      codec: toChoice(entries[0]!),
+      transcode: false,
+      warning: "CastMate: could not probe the source video profile; declaring the router's first H.264 entry — the client may drop the video track.",
+    };
+  }
+
+  const match = entries.find((e) => profileLevelIdsMatch(e.parameters?.["profile-level-id"], declared));
+  if (match) return { codec: toChoice(match), transcode: false };
+
+  const baseline = entries.find((e) =>
+    profileLevelIdsMatch(e.parameters?.["profile-level-id"], BASELINE_31_PROFILE_LEVEL_ID),
+  );
+  if (baseline) {
+    return {
+      codec: toChoice(baseline),
+      transcode: true,
+      warning: `CastMate: source video profile ${declared} is not offered by the channel router; transcoding to Baseline 3.1.`,
+    };
+  }
+
+  return {
+    codec: toChoice(entries[0]!),
+    transcode: false,
+    warning: `CastMate: no router H.264 entry matches source profile ${declared}; declaring the first entry (profile-level-id ${String(entries[0]!.parameters?.["profile-level-id"] ?? "none")}) — the client may drop the video track.`,
   };
 }
 
@@ -119,6 +186,15 @@ export interface StreamManagerDeps {
   spawn?: SpawnFn;
   /** ffmpeg binary, from a setting. */
   ffmpegPath?: string;
+  /** ffprobe binary; defaults to the sibling of ffmpegPath, then PATH. */
+  ffprobePath?: string;
+  /** Source probe; injectable so tests never spawn ffprobe. */
+  probeVideo?: (options: {
+    sourceUrl: string;
+    protocol: "rtsp" | "rtmp";
+    ffprobePath: string;
+    loggers?: { debug?: (message: string) => void };
+  }) => Promise<ProbedVideo | null>;
   /** Clock, injectable for tests. */
   now?: () => number;
   /** Channel limit read from settings; default 6 (CMATE-015). */
@@ -440,8 +516,22 @@ export class StreamManager {
     // fails with "unsupported codec [mimeType:video/H264, payloadType:102]",
     // which is what kept every bridge from starting.
     const caps = (router.rtpCapabilities ?? {}) as RouterCapabilities;
-    const videoCodec = pickCodec(caps, "video/h264", { payloadType: 102, clockRate: 90000 });
     const audioCodec = pickCodec(caps, "audio/opus", { payloadType: 111, clockRate: 48000, channels: 2 });
+
+    // The bridge copies H.264, so the producer must declare the publisher's
+    // real profile/level; a mismatch makes browsers drop the track silently.
+    const protocol = "rtsp" as const;
+    const sourceUrl = buildReaderUrl(this.deps.mediaMtx, path, protocol);
+    const probe = this.deps.probeVideo ?? probeSourceVideo;
+    const probed = await probe({
+      sourceUrl,
+      protocol,
+      ffprobePath: resolveFfprobePath(this.deps.ffmpegPath, this.deps.ffprobePath),
+      loggers: { debug: (m) => this.debug(m) },
+    });
+    const selection = selectVideoCodec(caps, probed);
+    if (selection.warning) this.error(selection.warning);
+    const videoCodec = selection.codec;
 
     const videoPort = plain.tuple?.localPort ?? 0;
     // One plain transport with rtcpMux listens on ONE RTP port; mediasoup
@@ -480,6 +570,8 @@ export class StreamManager {
         videoPayloadType: videoCodec.payloadType,
         audioPayloadType: audioCodec.payloadType,
       },
+      protocol,
+      videoTranscode: selection.transcode,
     });
 
     const spawn = this.deps.spawn;
@@ -489,8 +581,11 @@ export class StreamManager {
     running.ffmpeg = bridge.handle;
     void bridge.handle.exited.then((code) => {
       if (this.closed) return;
-      if (code !== 0 && this.deps.registry.has(path)) {
-        this.error(`CastMate: ffmpeg for ${path} exited with ${code}`);
+      // stopByPath removes the running entry before it kills ffmpeg, so an exit
+      // that still finds this bridge registered is unexpected — for any code,
+      // including 0. Leaving a dead bridge in the map kept isBridged() true.
+      if (this.running.get(path) === running && this.deps.registry.has(path)) {
+        this.error(`CastMate: ffmpeg for ${path} exited (code ${code})`);
         void this.stopByPath(path, "ffmpeg exited");
       }
     });

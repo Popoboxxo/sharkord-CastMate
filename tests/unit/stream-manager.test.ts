@@ -112,6 +112,8 @@ function makeManager(overrides: Partial<StreamManagerDeps> = {}) {
     voice,
     spawn: fakeSpawn(media),
     channelIdForUser: async () => 10,
+    // Tests never spawn ffprobe: the probe result is injected.
+    probeVideo: async () => null,
     ...overrides,
   };
   return { manager: new StreamManager(deps), registry, media, logs, deps };

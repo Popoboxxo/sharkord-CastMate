@@ -14,6 +14,7 @@
  */
 
 import type { MediaMtxConfig } from "./types";
+import { buildReaderUrl } from "./codec-probe";
 
 /** MediaMtxConfig as the bridge needs it: the plugin also knows the API host. */
 export type BridgeMediaMtx = MediaMtxConfig & {
@@ -51,6 +52,14 @@ export interface BridgeOptions {
   ffmpegPath?: string;
   /** Read from RTSP (default) or pull through RTMP. */
   protocol?: "rtsp" | "rtmp";
+  /**
+   * Re-encode video with libx264 Baseline instead of copying it. Used when the
+   * publisher's H.264 profile does not match any codec the channel router
+   * offers (a declared mismatch makes browsers drop the track silently).
+   */
+  videoTranscode?: boolean;
+  /** Video bitrate for the transcode fallback; ignored in copy mode. */
+  videoBitrate?: string;
   /** SDP files ffmpeg writes; under ctx.dataPath. */
   sdpPath?: string;
 }
@@ -69,19 +78,30 @@ export interface BridgeOptions {
 export function buildFfmpegArgs(options: BridgeOptions): string[] {
   const { mediaMtx, path, targets } = options;
   const protocol = options.protocol ?? "rtsp";
-  const sourceHost = mediaMtx.apiHost ?? mediaMtx.publishHost;
-  const hostPort =
-    protocol === "rtsp"
-      ? `rtsp://${sourceHost}:${mediaMtx.rtspPort ?? 8554}/${path}`
-      : `rtmp://${sourceHost}:${mediaMtx.rtmpPort}/${path}`;
+  const hostPort = buildReaderUrl(mediaMtx, path, protocol);
+
+  const videoCodecArgs = options.videoTranscode
+    ? [
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-tune", "zerolatency",
+        "-profile:v", "baseline",
+        "-pix_fmt", "yuv420p",
+        "-b:v", options.videoBitrate ?? "4000k",
+        "-maxrate", options.videoBitrate ?? "4000k",
+        "-bufsize", "2M",
+        "-g", "50",
+      ]
+    : ["-c", "copy"];
 
   const args = [
     "-hide_banner",
     "-loglevel", "warning",
     "-nostdin",
-    "-rtsp_transport", "tcp",
+    // -rtsp_transport is an RTSP demuxer option; rtmp inputs reject it.
+    ...(protocol === "rtsp" ? ["-rtsp_transport", "tcp"] : []),
     "-i", hostPort,
-    "-c", "copy",
+    ...videoCodecArgs,
     "-an",
     "-f", "rtp",
     "-payload_type", String(targets.videoPayloadType),
