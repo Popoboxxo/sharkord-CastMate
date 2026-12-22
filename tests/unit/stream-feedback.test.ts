@@ -1,13 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, statSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { startStream, type ActionDeps } from "../../src/actions";
 import { authQuery, authorizeMediamtx, createMediamtxAuthHandler, streamKeyWithAuth } from "../../src/auth";
 import { startBitrateWatch } from "../../src/bitrate-watch";
-import { installFfmpeg } from "../../src/ffmpeg-install";
+import { installFfmpeg } from "../../src/services/dependency-install";
 import { analyzeAuthConfig } from "../../src/platform";
 import { issueSecret } from "../../src/registration";
 import { blockStream, getStreamBlock, resetStreamBlocks } from "../../src/stream-blocks";
@@ -126,34 +125,46 @@ describe("auth HTTP handler", () => {
 });
 
 describe("ffmpeg install", () => {
+  it("castmate-install-deps refuses until the dependencyInstall gate is armed and requires admin", async () => {
+    const { handleFfmpeg, CASTMATE_INSTALL_GATE_HELP } = await import("../../src/commands");
+    const base = {
+      dataPath: mkdtempSync(join(tmpdir(), "cmate-gate-")),
+      hasPermission: async () => true,
+      installGate: () => "",
+      clearInstallGate: () => {},
+      ffmpegPath: () => "ffmpeg",
+      ensureFfmpeg: async () => ({ ok: true as const, path: "/x" }),
+    };
+    expect(await handleFfmpeg(base as never, 1)).toBe(CASTMATE_INSTALL_GATE_HELP);
+    expect(await handleFfmpeg({ ...base, hasPermission: async () => false } as never, 2)).toBe("You do not have access to this command.");
+  });
+
   it("verifies sha256 and byte length before placing the binary", async () => {
     const dir = mkdtempSync(join(tmpdir(), "cmate-ff-"));
     const script = Buffer.from("#!/bin/sh\necho fake-ffmpeg 1.0\nexit 0\n");
-    const gz = gzipSync(script);
-    const build = {
-      asset: "fake.gz",
-      gzSha256: createHash("sha256").update(gz).digest("hex"),
-      gzBytes: gz.length,
-      bytes: script.length,
-    };
-    const fetchImpl = (async () => new Response(gz)) as unknown as typeof fetch;
-    const ok = await installFfmpeg({ dataPath: dir, build, buildUrl: "https://example.test/fake.gz", fetchImpl });
+    const sha256 = createHash("sha256").update(script).digest("hex");
+    const fetchImpl = (async () => new Response(script)) as unknown as typeof fetch;
+    const ok = await installFfmpeg({ dataPath: dir, url: "https://example.test/ffmpeg", sha256, fetchImpl });
     expect(ok.ok).toBe(true);
     if (ok.ok) {
-      chmodSync(ok.path, 0o755);
+      expect(ok.path).toBe(join(dir, "bin", "ffmpeg"));
+      if (process.platform !== "win32") {
+        chmodSync(ok.path, 0o755);
+        expect(statSync(ok.path).mode & 0o777).toBe(0o755);
+      }
       expect(readFileSync(ok.path).equals(script)).toBe(true);
     }
 
     const dir2 = mkdtempSync(join(tmpdir(), "cmate-ff-"));
     const bad = await installFfmpeg({
       dataPath: dir2,
-      build: { ...build, gzSha256: "0".repeat(64) },
-      buildUrl: "https://example.test/fake.gz",
+      url: "https://example.test/ffmpeg",
+      sha256: "0".repeat(64),
       fetchImpl,
     });
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.message).toContain("checksum");
-    expect(existsSync(join(dir2, "ffmpeg"))).toBe(false);
+    expect(existsSync(join(dir2, "bin", "ffmpeg"))).toBe(false);
   });
 });
 

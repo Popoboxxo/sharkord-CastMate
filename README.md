@@ -33,7 +33,7 @@ Sharkord plugin enabling authorized users to stream screen & audio via OBS (RTMP
 | `/castmate-status` | yes | — | MediaMTX reachability + your path |
 | `/castmate-quality [hoch\|mittel\|niedrig]` | yes | — | Show all quality presets or set yours (OBS resolution/fps/bitrate advice; shown on the card and in the status) |
 | `/castmate-log` | yes | — | Your recent stream events (start, stop, errors) |
-| `/castmate-ffmpeg` | yes | MANAGE_PLUGINS | Check ffmpeg; install the pinned static build into the plugin data directory when missing |
+| `/castmate-install-deps` | yes | MANAGE_PLUGINS | Check ffmpeg; install the pinned static build into `<pluginData>/bin` only when the `dependencyInstall` setting contains exactly `install` (gate is cleared after success). |
 | `/castmate-revoke-user <userId>` | yes | MANAGE_PLUGINS | Revokes one user's registration |
 | `/castmate-revoke-all <confirm>` | no | MANAGE_PLUGINS | Revokes every registration |
 

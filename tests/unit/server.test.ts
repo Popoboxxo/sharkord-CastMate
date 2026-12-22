@@ -89,7 +89,7 @@ describe("onLoad", () => {
     const { ctx, registered } = mockContext();
     await onLoad(ctx as never);
     expect(registered.map((c) => c.name).sort()).toEqual([
-      "castmate-ffmpeg",
+      "castmate-install-deps",
       "castmate-log",
       "castmate-me",
       "castmate-quality",

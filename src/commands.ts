@@ -13,7 +13,7 @@
 
 import { getRegistration, issueSecret, revokeAll, revokeOwnSecret, revokeUser } from "./registration";
 import { streamKeyWithAuth } from "./auth";
-import { probeFfmpeg } from "./ffmpeg-install";
+import { isInstallArmed, probeFfmpeg } from "./services/dependency-install";
 import { getStreamLog } from "./stream-log";
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
 import { probeMediaMtx } from "./platform";
@@ -39,10 +39,14 @@ export interface HandlerDeps {
   isBridged?: (path: string) => boolean;
   /** Called after a new secret was issued: stop the bridge and kick the publisher. */
   onSecretRotated?: (userId: number, path: string) => Promise<void>;
-  /** ffmpeg lookup for /castmate-ffmpeg. */
+  /** ffmpeg lookup for /castmate-install-deps. */
   ffmpegPath?: () => string;
   /** Ensures a usable ffmpeg (installs the pinned build when missing). */
   ensureFfmpeg?: () => Promise<{ ok: true; path: string } | { ok: false; message: string }>;
+  /** Current value of the `dependencyInstall` gate setting. */
+  installGate?: () => string;
+  /** Clears the gate after a successful install. */
+  clearInstallGate?: () => void;
 }
 
 /** castmate-me: path + secret existence, never the secret itself. */
@@ -184,14 +188,26 @@ export async function handleLog(userId: number): Promise<string> {
   return ["CastMate stream log (newest first):", ...lines].join("\n");
 }
 
-/** castmate-ffmpeg: check ffmpeg; install the pinned static build when missing. */
-export async function handleFfmpeg(deps: HandlerDeps): Promise<string> {
+export const CASTMATE_INSTALL_GATE_HELP =
+  'Nicht entsperrt: In den Plugin-Einstellungen das Feld "Dependencies installieren (Freigabe)" ' +
+  '(dependencyInstall) auf "install" setzen, dann /castmate-install-deps erneut ausfuehren. Die empfohlene ' +
+  "Download-URL und der SHA-256-Wert sind dort bereits hinterlegt.";
+
+/** castmate-install-deps: check ffmpeg; install the pinned static build when missing (gated). */
+export async function handleFfmpeg(deps: HandlerDeps, userId: number): Promise<string> {
+  const allowed = await deps.hasPermission(Number(userId), "MANAGE_PLUGINS").catch(() => false);
+  if (!allowed) return "You do not have access to this command.";
+  if (!isInstallArmed(deps.installGate?.())) return CASTMATE_INSTALL_GATE_HELP;
   const bin = deps.ffmpegPath?.() ?? "ffmpeg";
   const probe = probeFfmpeg(bin);
-  if (probe.ok) return `ffmpeg available: ${bin}\n${probe.version}`;
+  if (probe.ok) {
+    deps.clearInstallGate?.();
+    return `ffmpeg available: ${bin}\n${probe.version}`;
+  }
   if (!deps.ensureFfmpeg) return probe.message;
   const result = await deps.ensureFfmpeg();
   if (!result.ok) return `ffmpeg install failed: ${result.message}`;
+  deps.clearInstallGate?.();
   const after = probeFfmpeg(result.path);
   return after.ok
     ? `ffmpeg installed: ${result.path}\n${after.version}`

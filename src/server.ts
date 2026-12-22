@@ -30,7 +30,7 @@ import {
 import { createMediamtxAuthHandler } from "./auth";
 import { writeIngestConfig } from "./ingest-config";
 import { kickActiveConnections, resolveMediaMtxConfig } from "./platform";
-import { ffmpegBuildForHost, installFfmpeg, installFfprobe, probeFfmpeg, resolveFfmpegBin } from "./ffmpeg-install";
+import { ffmpegBuildForHost, installFfmpeg, installFfprobe, isInstallArmed, probeFfmpeg, resolveFfmpegBin } from "./services/dependency-install";
 import { addStreamLog, clearStreamLog, getStreamLog } from "./stream-log";
 import { getStreamBlock } from "./stream-blocks";
 import { PresenceBook } from "./presence";
@@ -182,11 +182,11 @@ export function registerCommands(ctx: PluginContext<CastMateContract>, deps: Han
   });
 
   ctx.commands.register({
-    name: "castmate-ffmpeg",
-    description: "Check ffmpeg; install the pinned static build into the plugin data directory when missing (admin).",
+    name: "castmate-install-deps",
+    description: "Install ffmpeg into the plugin data directory after checking URL, SHA-256 and version (admin). Requires 'install' in the dependencyInstall setting.",
     requires: MANAGE_PLUGINS,
     ephemeral: true,
-    executes: async () => handleFfmpeg(deps),
+    executes: async (invoker) => handleFfmpeg(deps, invoker.userId),
   });
 
   ctx.commands.register({
@@ -270,7 +270,10 @@ export interface CastMateSettings {
   maxBitrateKbps: () => number;
   stopOnLeave: () => boolean;
   followChannelSwitch: () => boolean;
-  autoInstallFfmpeg: () => boolean;
+  dependencyInstall: () => string;
+  ffmpegDownloadUrl: () => string;
+  ffmpegDownloadSha256: () => string;
+  clearInstallGate: () => void;
   ffmpegTimeoutMin: () => number;
 }
 
@@ -293,12 +296,26 @@ export async function registerSettings(
       defaultValue: "",
     },
     {
-      key: "autoInstallFfmpeg",
-      name: "Auto-install ffmpeg",
+      key: "dependencyInstall",
+      name: "Dependencies installieren (Freigabe)",
       description:
-        "When no usable ffmpeg is found, download a pinned static build (sha256-checked) into the plugin data directory. Background; the first stream waits for it.",
-      type: "boolean" as const,
-      defaultValue: true,
+        'Sicherheitsfreigabe fuer /castmate-install-deps: exakt "install" eintragen und den Befehl als Admin ausfuehren. Das Plugin laedt ffmpeg von der unten hinterlegten URL, prueft HTTPS, SHA-256 und den Testlauf (-version) und legt es im Plugin-Datenordner unter bin/ ab. Nach Erfolg wird dieses Feld automatisch geleert.',
+      type: "string" as const,
+      defaultValue: "",
+    },
+    {
+      key: "ffmpegDownloadUrl",
+      name: "ffmpeg Download-URL (empfohlen)",
+      description: "Pinned ffmpeg download URL, pre-filled for the server platform.",
+      type: "string" as const,
+      defaultValue: ffmpegBuildForHost()?.url ?? "",
+    },
+    {
+      key: "ffmpegDownloadSha256",
+      name: "ffmpeg SHA-256",
+      description: "Expected SHA-256 of the download; nothing is written on mismatch.",
+      type: "string" as const,
+      defaultValue: ffmpegBuildForHost()?.sha256 ?? "",
     },
     {
       key: "ffmpegTimeoutMin",
@@ -350,9 +367,9 @@ export async function registerSettings(
     },
     {
       key: "allowedRoleIds",
-      name: "Streams nur für Rollen (role ids, kommagetrennt)",
+      name: "Restrict streams to roles (role ids, comma-separated)",
       description:
-        "Leer = alle duerfen die Streams sehen. Gesetzt: nur Mitglieder dieser Rollen sehen die Streams, und Nicht-Mitglieder wird der Voice-Join abgewiesen (sofern der Host den onBeforeVoiceJoin-Hook anbietet).",
+        "Empty = everyone may see streams. Set: only members of these roles see streams, and non-members are rejected from joining voice (when the host offers the onBeforeVoiceJoin hook).",
       type: "string" as const,
       defaultValue: "",
     },
@@ -369,7 +386,17 @@ export async function registerSettings(
     },
     stopOnLeave: () => Boolean(settings.get("stopOnLeave") ?? true),
     followChannelSwitch: () => Boolean(settings.get("followChannelSwitch") ?? true),
-    autoInstallFfmpeg: () => Boolean(settings.get("autoInstallFfmpeg") ?? true),
+    dependencyInstall: () => String(settings.get("dependencyInstall") ?? ""),
+    ffmpegDownloadUrl: () => String(settings.get("ffmpegDownloadUrl") ?? ""),
+    ffmpegDownloadSha256: () => String(settings.get("ffmpegDownloadSha256") ?? ""),
+    clearInstallGate: () => {
+      const setter = (settings as unknown as { set?: (key: string, value: string) => void }).set;
+      try {
+        setter?.call(settings, "dependencyInstall", "");
+      } catch {
+        // the admin can clear the gate by hand
+      }
+    },
     ffmpegTimeoutMin: () => timeoutMinutes,
   };
 }
@@ -668,6 +695,8 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   // registered after the runtime exists).
   deps.isBridged = (path: string) => runtime.manager.isBridged(path);
   deps.ffmpegPath = () => settings.ffmpegPath();
+  deps.installGate = () => settings.dependencyInstall();
+  deps.clearInstallGate = () => settings.clearInstallGate();
   deps.onSecretRotated = async (_userId, path) => {
     await runtime.manager.stopByPath(path, "secret rotated");
     const result = await kickActiveConnections(deps.mediaMtx, path).catch(() => ({ kicked: 0 }));
@@ -678,15 +707,15 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   deps.ensureFfmpeg = async () => {
     const result = await installFfmpeg({
       dataPath: ctx.dataPath,
+      url: settings.ffmpegDownloadUrl(),
+      sha256: settings.ffmpegDownloadSha256(),
       timeoutMs: settings.ffmpegTimeoutMin() * 60_000,
-      onLog: (message) => ctx.logger.log(`CastMate: ${message}`),
     });
     if (result.ok) {
       runtime.manager.setFfmpegPath(result.path);
       const probe = await installFfprobe({
         dataPath: ctx.dataPath,
         timeoutMs: settings.ffmpegTimeoutMin() * 60_000,
-        onLog: (message) => ctx.logger.log(`CastMate: ${message}`),
       }).catch(() => ({ ok: false as const, message: "ffprobe install failed" }));
       if (!probe.ok) ctx.logger.error(`CastMate: ${probe.message}`);
     }
@@ -698,11 +727,19 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   registerActions(ctx, runtime.actionDeps);
   // Provision ffmpeg in the background when none is usable: the first stream
   // must not fail just because the image ships without it.
-  if (settings.autoInstallFfmpeg() && ffmpegBuildForHost() && !probeFfmpeg(settings.ffmpegPath()).ok) {
-    void deps.ensureFfmpeg().then((result) => {
-      if (result.ok) ctx.logger.log("CastMate: ffmpeg installed into the plugin data directory");
-      else ctx.logger.error(`CastMate: ffmpeg install failed: ${result.message}`);
-    });
+  if (!probeFfmpeg(settings.ffmpegPath()).ok) {
+    if (isInstallArmed(settings.dependencyInstall())) {
+      void deps.ensureFfmpeg().then((result) => {
+        if (result.ok) {
+          settings.clearInstallGate();
+          ctx.logger.log("CastMate: ffmpeg installed into the plugin data directory");
+        } else {
+          ctx.logger.error(`CastMate: ffmpeg install failed: ${result.message}`);
+        }
+      });
+    } else {
+      ctx.logger.log("CastMate: ffmpeg fehlt; dependencyInstall auf \"install\" setzen und /castmate-install-deps ausfuehren (oder ffmpeg nach bin/ legen).");
+    }
   }
   // Self-healing before the first tick: a previous instance (or a crash) can
   // leave ffmpeg bridges behind. They keep holding the same MediaMTX paths, so
