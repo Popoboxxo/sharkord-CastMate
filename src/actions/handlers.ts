@@ -13,11 +13,12 @@
  * (florian.schumann@mailbox.org).
  */
 
-import { displayPath, rtmpUrl, srtUrl } from "../services/paths";
+import { displayPath, rtmpUrl, srtUrl, whipUrl } from "../services/paths";
 import { errorMessage } from "../utils/error";
 import { isAllowedByRoles } from "../services/roles";
 import { buildHlsUrl, DEFAULT_HLS_PORT } from "../services/viewer";
 import { DEFAULT_QUALITY, QUALITY_PRESETS, normalizeQuality } from "../services/quality";
+import { probeFfmpeg } from "../services/dependency-install";
 import type { Logger, StreamManager } from "../services/stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "../types";
 
@@ -28,6 +29,8 @@ function describe(err: unknown): string {
 
 /** Everything the actions need, injected so tests skip the host. */
 export interface ActionDeps {
+  /** Resolved ffmpeg binary (preflight before allocating a stream). */
+  ffmpegPath?: () => string;
   manager: StreamManager;
   mediaMtx: MediaMtxConfig;
   /** Current channel of a user (voice state); undefined when not in voice. */
@@ -183,6 +186,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
       path: displayPath(path),
       rtmp: rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, path),
       srt: srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, path),
+      whip: whipUrl(deps.mediaMtx.publishHost, deps.mediaMtx.whipPort, path),
       hlsUrl: hlsUrlFor(deps.mediaMtx, path),
     };
   }
@@ -229,6 +233,15 @@ export async function startStream(deps: ActionDeps, userId: number, path?: strin
     const allowed = await deps.canShareScreen(userId, channelId).catch(() => false);
     if (!allowed) {
       return "You need the Share Screen permission in this voice channel to stream.";
+    }
+  }
+  // Fail before allocating the stream slot: without a usable ffmpeg nothing
+  // can be bridged, so do not register state that would only be cleaned up again.
+  const ffmpegBin = deps.ffmpegPath?.();
+  if (ffmpegBin) {
+    const probe = probeFfmpeg(ffmpegBin);
+    if (!probe.ok) {
+      return `CastMate: ffmpeg is not usable (${ffmpegBin}). Set dependencyInstall=install and run /castmate-install-deps, or fix ffmpegPath. (${probe.message})`;
     }
   }
   const result = await deps.manager.startForPath(own, userId, "manual", channelId);

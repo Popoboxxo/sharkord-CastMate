@@ -1,6 +1,6 @@
 {
   "name": "sharkord-CastMate",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "module": "src/server.ts",
   "sharkord": {
     "id": "sharkord-castmate",

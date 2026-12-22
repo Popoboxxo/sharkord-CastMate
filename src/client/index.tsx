@@ -52,7 +52,7 @@ export interface StatusSnapshot {
   hint?: string;
   /** See StatusSnapshot.voiceReady: channel joined but runtime idle. */
   voiceReady?: boolean;
-  publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
+  publish?: { rtmp: string; srt: string; whip?: string; path: string; hlsUrl?: string };
   log?: Array<{ at: number; message: string; isError: boolean; count: number }>;
   blocked?: string;
   maxBitrateKbps?: number;
@@ -160,6 +160,7 @@ export function CastMateSettings() {
         ["Path", status.publish.path],
         ["RTMP", status.publish.rtmp],
         ["SRT", status.publish.srt],
+        ["WHIP", status.publish.whip ?? "-"],
       ]
     : [];
 

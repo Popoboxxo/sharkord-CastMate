@@ -66,7 +66,10 @@ export async function authorizeMediamtx(
   if (!registration) return { allow: false, reason: "unknown path" };
   if (!registration.secretHash) return { allow: false, reason: "no secret" };
 
-  const password = String(body.password ?? queryParam(body.query, "pass") ?? "");
+  // WebRTC/WHIP hooks send `password: ""` explicitly; fall back to the query
+  // string in that case too (RTMP leaves the field undefined).
+  const trimmedPassword = String(body.password ?? "").trim();
+  const password = trimmedPassword.length > 0 ? trimmedPassword : queryParam(body.query, "pass") ?? "";
   if (!password) return { allow: false, reason: "missing secret" };
   const ok = await verifySecret(password, registration.secretHash);
   return ok ? { allow: true } : { allow: false, reason: "invalid secret" };

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.14] - 2026-12-23
+
+### Added
+
+- **WHIP as second ingest path (H):** `whipUrl` endpoint (`http://<host>:8889/<path>/whip`),
+  `WHIP publish` in `/castmate-regenerate` (with `user`/`pass` query) and placeholder in `/castmate-me`,
+  `publish.whip` in the status action + settings row in the client.
+- **Fail before allocating (G):** `startStream` preflights the resolved ffmpeg binary and returns
+  an actionable message before any stream slot is taken when ffmpeg is unusable.
+
+### Fixed
+
+- Auth hook: WebRTC/WHIP sends an explicit empty `password` field; the query-string `pass`
+  fallback now applies when the password field is blank (WHIP publishes were rejected with
+  `missing secret`).
+
+
 ## [0.3.13] - 2026-12-22
 
 ### Added

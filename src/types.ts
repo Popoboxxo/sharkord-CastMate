@@ -47,6 +47,8 @@ export interface MediaMtxConfig {
   publishHost: string;
   rtmpPort: number;
   srtPort: number;
+  /** WHIP/WebRTC ingest port (MediaMTX webrtcAddress), default 8889. */
+  whipPort?: number;
   /** Optional public HLS host for the viewer (defaults to publishHost). */
   hlsHost?: string;
   /** Optional public HLS port for the viewer (defaults to 8888). */
@@ -216,7 +218,7 @@ export interface StatusSnapshot {
    */
   voiceReady: boolean;
   /** Settings the user can copy: the client never sees the secret. */
-  publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
+  publish?: { rtmp: string; srt: string; whip?: string; path: string; hlsUrl?: string };
   /** Recent stream events (newest first); the streaming app only shows a generic error. */
   log?: Array<{ at: number; message: string; isError: boolean; count: number }>;
   /** Set while the caller is in a cooldown after a server-enforced stop. */

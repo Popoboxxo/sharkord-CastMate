@@ -60,3 +60,10 @@ export function rtmpUrl(host: string, port: number, path: string): string {
 export function srtUrl(host: string, port: number, path: string): string {
   return `srt://${host}:${port}?streamid=publish:${path.replace(/^\/+/, "")}`;
 }
+
+export const DEFAULT_WHIP_PORT = 8889;
+
+/** WHIP ingest URL (MediaMTX WebRTC): http://<host>:<port>/<path>/whip (append user/pass query for auth). */
+export function whipUrl(host: string, port: number | undefined, path: string): string {
+  return `http://${host}:${port ?? DEFAULT_WHIP_PORT}/${path.replace(/^\/+/, "")}/whip`;
+}

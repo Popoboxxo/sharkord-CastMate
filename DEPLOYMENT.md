@@ -28,7 +28,7 @@ ssh sandbox120 'docker logs sharkord-compose | grep 'Plugin loaded: sharkord-cas
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4991/healthz   # 200
 ```
 
-Admin-Befehle prüfen: /castmate-install-deps, /castmate-status, /castmate-log. ffmpeg/ffprobe: dependencyInstall=install setzen, /castmate-install-deps ausführen (Ziel <dataPath>/bin, optional ffmpegPath/ffmpegTimeoutMin). Publish-Auth: MediaMTX authMethod=http auf /mediamtx-auth.
+Admin-Befehle prüfen: /castmate-install-deps, /castmate-status, /castmate-log. ffmpeg/ffprobe: dependencyInstall=install setzen, /castmate-install-deps ausführen (Ziel <dataPath>/bin, optional ffmpegPath/ffmpegTimeoutMin). Publish-Auth: MediaMTX authMethod=http auf /mediamtx-auth. WHIP: MediaMTX `webrtc: yes` (Ports 8889/tcp, 8189/udp; Compose `WHIP_PORT`, `WEBRTC_UDP_PORT`).
 
 ## 4. Konventionen (Plugin-Suite)
 
