@@ -7,6 +7,7 @@
  * Files are written atomically (temp + rename) with mode 0755.
  */
 import { spawnSync } from "node:child_process";
+import { errorMessage } from "../utils/error";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -79,7 +80,7 @@ export function probeBinary(target: string, args: string[] = ["-version"]): Ffmp
     if (!first) return { ok: false, message: "no version output" };
     return { ok: true, version: first };
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    return { ok: false, message: errorMessage(err) };
   }
 }
 
@@ -161,7 +162,7 @@ export async function installVerifiedBinary(options: InstallBinaryOptions): Prom
     if (buf.length > maxBytes) return { ok: false, message: `download too large (${buf.length} bytes)` };
     data = buf;
   } catch (err) {
-    return { ok: false, message: `download failed: ${controller.signal.aborted ? "timed out" : err instanceof Error ? err.message : String(err)}` };
+    return { ok: false, message: `download failed: ${controller.signal.aborted ? "timed out" : errorMessage(err)}` };
   } finally {
     clearTimeout(timer);
   }
@@ -183,7 +184,7 @@ export async function installVerifiedBinary(options: InstallBinaryOptions): Prom
     } catch {
       // nothing to clean up
     }
-    return { ok: false, message: `could not write ${target}: ${err instanceof Error ? err.message : String(err)}` };
+    return { ok: false, message: `could not write ${target}: ${errorMessage(err)}` };
   }
 
   const probed = probe(target);

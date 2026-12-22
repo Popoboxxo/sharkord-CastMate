@@ -13,7 +13,8 @@
  * (florian.schumann@mailbox.org).
  */
 
-import type { MediaMtxConfig } from "./types";
+import type { MediaMtxConfig } from "../types";
+import { errorMessage } from "../utils/error";
 import { buildReaderUrl } from "./codec-probe";
 
 /** MediaMtxConfig as the bridge needs it: the plugin also knows the API host. */
@@ -184,6 +185,6 @@ export function spawnBridge(
       },
     };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorMessage(err) };
   }
 }

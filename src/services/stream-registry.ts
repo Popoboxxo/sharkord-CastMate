@@ -16,7 +16,7 @@
  * (florian.schumann@mailbox.org).
  */
 
-import type { StreamEntry } from "./types";
+import type { StreamEntry } from "../types";
 
 /** Default per-channel cap (CMATE-015: 6). */
 export const DEFAULT_MAX_STREAMS = 6;

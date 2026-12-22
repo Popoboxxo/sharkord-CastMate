@@ -6,7 +6,7 @@ import {
   probeMediaMtx,
   resolveMediaMtxConfig,
   type MediaMtxGlobalConfig,
-} from "../../src/platform";
+} from "../../src/services/platform";
 
 const openAuth: MediaMtxGlobalConfig = {
   authMethod: "internal",

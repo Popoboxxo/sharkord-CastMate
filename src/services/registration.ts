@@ -8,7 +8,7 @@
 import { loadStore, putUser, removeUser, saveStore, uniqueSlug, getUser } from "./store";
 import { buildStreamPath, slugify } from "./paths";
 import { generateSecret, hashSecret } from "./secrets";
-import type { Registration } from "./types";
+import type { Registration } from "../types";
 
 type MaybePromise<T> = T | Promise<T>;
 

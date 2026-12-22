@@ -3,14 +3,14 @@ import { chmodSync, existsSync, statSync, mkdtempSync, readFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { startStream, type ActionDeps } from "../../src/actions";
-import { authQuery, authorizeMediamtx, createMediamtxAuthHandler, streamKeyWithAuth } from "../../src/auth";
-import { startBitrateWatch } from "../../src/bitrate-watch";
+import { startStream, type ActionDeps } from "../../src/actions/handlers";
+import { authQuery, authorizeMediamtx, createMediamtxAuthHandler, streamKeyWithAuth } from "../../src/services/auth";
+import { startBitrateWatch } from "../../src/services/bitrate-watch";
 import { installFfmpeg } from "../../src/services/dependency-install";
-import { analyzeAuthConfig } from "../../src/platform";
-import { issueSecret } from "../../src/registration";
-import { blockStream, getStreamBlock, resetStreamBlocks } from "../../src/stream-blocks";
-import { addStreamLog, clearStreamLog, getStreamLog, MAX_LOG_ENTRIES, resetStreamLogs } from "../../src/stream-log";
+import { analyzeAuthConfig } from "../../src/services/platform";
+import { issueSecret } from "../../src/services/registration";
+import { blockStream, getStreamBlock, resetStreamBlocks } from "../../src/services/stream-blocks";
+import { addStreamLog, clearStreamLog, getStreamLog, MAX_LOG_ENTRIES, resetStreamLogs } from "../../src/services/stream-log";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -126,7 +126,7 @@ describe("auth HTTP handler", () => {
 
 describe("ffmpeg install", () => {
   it("castmate-install-deps refuses until the dependencyInstall gate is armed and requires admin", async () => {
-    const { handleFfmpeg, CASTMATE_INSTALL_GATE_HELP } = await import("../../src/commands");
+    const { handleFfmpeg, CASTMATE_INSTALL_GATE_HELP } = await import("../../src/commands/handlers");
     const base = {
       dataPath: mkdtempSync(join(tmpdir(), "cmate-gate-")),
       hasPermission: async () => true,

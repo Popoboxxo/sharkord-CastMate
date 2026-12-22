@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { SECRET_BYTES, digestEquals, generateSecret, hashSecret, verifySecret } from "../../src/secrets";
+import { SECRET_BYTES, digestEquals, generateSecret, hashSecret, verifySecret } from "../../src/services/secrets";
 
 describe("generateSecret", () => {
   it("meets the minimum entropy (>= 24 bytes)", () => {

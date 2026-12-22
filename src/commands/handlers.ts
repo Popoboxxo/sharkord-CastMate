@@ -11,14 +11,14 @@
  * - castmate-me only says whether a secret exists.
  */
 
-import { getRegistration, issueSecret, revokeAll, revokeOwnSecret, revokeUser } from "./registration";
-import { streamKeyWithAuth } from "./auth";
-import { isInstallArmed, probeFfmpeg } from "./services/dependency-install";
-import { getStreamLog } from "./stream-log";
-import { displayPath, rtmpUrl, srtUrl } from "./paths";
-import { probeMediaMtx } from "./platform";
-import type { MediaMtxConfig, MediaMtxProbe } from "./types";
-import { MANAGE_PLUGINS } from "./types";
+import { getRegistration, issueSecret, revokeAll, revokeOwnSecret, revokeUser } from "../services/registration";
+import { streamKeyWithAuth } from "../services/auth";
+import { isInstallArmed, probeFfmpeg } from "../services/dependency-install";
+import { getStreamLog } from "../services/stream-log";
+import { displayPath, rtmpUrl, srtUrl } from "../services/paths";
+import { probeMediaMtx } from "../services/platform";
+import type { MediaMtxConfig, MediaMtxProbe } from "../types";
+import { MANAGE_PLUGINS } from "../types";
 
 export interface HandlerDeps {
   dataPath: string;

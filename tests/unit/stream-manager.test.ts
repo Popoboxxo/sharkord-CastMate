@@ -7,8 +7,8 @@
  */
 
 import { beforeEach, describe, expect, it } from "bun:test";
-import type { SpawnFn } from "../../src/bridge";
-import { StreamRegistry } from "../../src/stream-registry";
+import type { SpawnFn } from "../../src/services/bridge";
+import { StreamRegistry } from "../../src/services/stream-registry";
 import {
   StreamManager,
   type PlainTransportLike,
@@ -16,7 +16,7 @@ import {
   type RouterLike,
   type StreamManagerDeps,
   type VoiceApi,
-} from "../../src/stream-manager";
+} from "../../src/services/stream-manager";
 
 interface FakeMedia {
   closed: string[];

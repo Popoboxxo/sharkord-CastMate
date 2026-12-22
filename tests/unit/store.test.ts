@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { stat } from "fs/promises";
-import { loadStore, saveStore, storePath, uniqueSlug, STORE_FILE } from "../../src/store";
+import { loadStore, saveStore, storePath, uniqueSlug, STORE_FILE } from "../../src/services/store";
 import { makeTempDataPath } from "../helpers/temp-data";
 
 describe("store persistence", () => {

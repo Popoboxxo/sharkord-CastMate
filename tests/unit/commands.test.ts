@@ -7,9 +7,9 @@ import {
   handleRevokeUser,
   handleStatus,
   type HandlerDeps,
-} from "../../src/commands";
-import { issueSecret } from "../../src/registration";
-import { hashSecret } from "../../src/secrets";
+} from "../../src/commands/handlers";
+import { issueSecret } from "../../src/services/registration";
+import { hashSecret } from "../../src/services/secrets";
 import type { MediaMtxProbe } from "../../src/types";
 import { makeTempDataPath } from "../helpers/temp-data";
 

@@ -14,9 +14,9 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { buildStatus, type ActionDeps } from "../../src/actions";
-import { StreamRegistry } from "../../src/stream-registry";
-import type { StreamManager } from "../../src/stream-manager";
+import { buildStatus, type ActionDeps } from "../../src/actions/handlers";
+import { StreamRegistry } from "../../src/services/stream-registry";
+import type { StreamManager } from "../../src/services/stream-manager";
 
 function fakeSetup(options: {
   entry?: { path: string; userId: number; channelId: number; startedAt: number };

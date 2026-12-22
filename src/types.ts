@@ -235,10 +235,10 @@ export interface StatusSnapshot {
 }
 
 export type CastMateActions = {
-  status: { payload: Record<string, never>; response: StatusSnapshot };
-  start: { payload: { path?: string; protocol?: "rtmp" | "srt" }; response: string };
-  stop: { payload: Record<string, never>; response: string };
-  paths: {
+  "castmate:status": { payload: Record<string, never>; response: StatusSnapshot };
+  "castmate:start": { payload: { path?: string; protocol?: "rtmp" | "srt" }; response: string };
+  "castmate:stop": { payload: Record<string, never>; response: string };
+  "castmate:paths": {
     payload: Record<string, never>;
     response: { rtmp: string; srt: string; path: string } | null;
   };

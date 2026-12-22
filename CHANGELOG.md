@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.12] - 2026-12-22
+
+### Changed
+
+- **Suite-Standard (siehe STANDARD.md):** Quellcode in Ordner strukturiert (`src/services/`, `src/commands/handlers.ts`,
+  `src/actions/handlers.ts`), Actions heissen `castmate:status|start|stop|paths`, Settings-Texte deutsch,
+  Log-Praefix `[sharkord-castmate]`, `errorMessage`-Util, `clampNumber` fuer Timeout/Bitrate,
+  `DEPENDENCIES.md` + `STANDARD.md` aufgenommen.
+- `tsc` wieder fehlerfrei (VoiceApi-Cast, Mock-Typ im Test).
+
 [0.3.11] - 2026-12-22
 
 ### Changed

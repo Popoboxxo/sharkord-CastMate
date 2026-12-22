@@ -17,7 +17,7 @@
 
 import { mkdir, rename, writeFile } from "fs/promises";
 import { join } from "path";
-import type { Registration } from "./types";
+import type { Registration } from "../types";
 
 export const INGEST_CONFIG_FILE = "mediamtx.generated.yml";
 

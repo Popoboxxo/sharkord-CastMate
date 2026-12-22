@@ -11,8 +11,8 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { render, screen, waitFor } from "@testing-library/react";
-import type { StatusSnapshot } from "../../src/client/index";
-import { CastMateButton, CastMateCard, CastMateSettings, StreamsPage, components, pages } from "../../src/client/index";
+import type { StatusSnapshot } from "../../src/client/index.tsx";
+import { CastMateButton, CastMateCard, CastMateSettings, StreamsPage, components, pages } from "../../src/client/index.tsx";
 import { installMockStore, type MockStore } from "./mock-store";
 
 const STATUS: StatusSnapshot = {
@@ -36,9 +36,9 @@ let mock: MockStore | undefined;
 
 function setup(status: Partial<StatusSnapshot> = {}) {
   mock = installMockStore({ currentVoiceChannelId: 10, ownUserId: 1 });
-  mock.onAction("status", () => ({ ...STATUS, ...status }));
-  mock.onAction("start", () => "started");
-  mock.onAction("stop", () => "stopped");
+  mock.onAction("castmate:status", () => ({ ...STATUS, ...status }));
+  mock.onAction("castmate:start", () => "started");
+  mock.onAction("castmate:stop", () => "stopped");
   return mock;
 }
 
@@ -62,7 +62,7 @@ describe("components map (slots)", () => {
   it("exports a pages array with the Streams page", () => {
     expect(pages.length).toBe(1);
     expect(pages[0]?.id).toBe("streams");
-    expect(pages[0]?.label).toBe("Streams");
+    expect(pages[0]?.label).toBe("CastMate");
     expect(typeof pages[0]?.component).toBe("function");
   });
 });
@@ -77,7 +77,7 @@ describe("VOICE_CONTROLS (CastMateButton)", () => {
     expect(button.getAttribute("aria-label")).toBe("CastMate: go live");
     // Icon only: the accessible text must not grow a visible word.
     expect(button.textContent?.trim()).toBe("🎥");
-    await waitFor(() => expect(mock?.actionCalls.some((c) => c.name === "status")).toBe(true));
+    await waitFor(() => expect(mock?.actionCalls.some((c) => c.name === "castmate:status")).toBe(true));
   });
 
   it("shows the stop state when a stream is running", async () => {

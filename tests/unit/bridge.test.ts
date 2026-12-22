@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { buildFfmpegArgs, spawnBridge, type SpawnFn } from "../../src/bridge";
+import { buildFfmpegArgs, spawnBridge, type SpawnFn } from "../../src/services/bridge";
 import type { MediaMtxConfig } from "../../src/types";
 
 const mediaMtx: MediaMtxConfig = {

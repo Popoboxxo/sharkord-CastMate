@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { onLoad } from "../../src/server";
-import { hashSecret } from "../../src/secrets";
+import { hashSecret } from "../../src/services/secrets";
 import type { Permission } from "@sharkord/plugin-sdk";
 import { MANAGE_PLUGINS } from "../../src/types";
 import { makeTempDataPath } from "../helpers/temp-data";
@@ -130,7 +130,7 @@ describe("onLoad", () => {
     expect(meAnswer).toContain("/live/1-user-1");
     expect(meAnswer).not.toContain(secret);
     // and the persisted hash matches the handed-out secret
-    const { loadStore } = await import("../../src/store");
+    const { loadStore } = await import("../../src/services/store");
     const reg = (await loadStore(ctx.dataPath)).users["1"];
     expect(reg?.secretHash).toBe(await hashSecret(secret));
   });
@@ -144,7 +144,7 @@ describe("onLoad", () => {
   it("registers the four client actions (CMATE-048: called with three args)", async () => {
     const { ctx, actions } = mockContext();
     await onLoad(ctx as never);
-    expect(actions.map((a) => a.name).sort()).toEqual(["paths", "start", "status", "stop"]);
+    expect(actions.map((a) => a.name).sort()).toEqual(["castmate:paths", "castmate:start", "castmate:status", "castmate:stop"]);
   });
 
   it("subscribes to the voice runtime events (CMATE-042/043)", async () => {
@@ -159,11 +159,11 @@ describe("onLoad", () => {
     // voice.getState throws exactly like the host does.
     const { ctx, actions } = mockContext();
     ctx.channels.list = async () => [{ id: 1 }] as never;
-    ctx.voice.getState = (channelId: number) => {
+    ctx.voice.getState = ((channelId: number) => {
       throw new Error(`Voice runtime not found for channel ID ${channelId}`);
-    };
+    }) as never;
     await onLoad(ctx as never);
-    const status = actions.find((a) => a.name === "status")!;
+    const status = actions.find((a) => a.name === "castmate:status")!;
     const answer = (await status.executes({ userId: 1 }, undefined as never)) as {
       channelId?: number;
       voiceReady: boolean;
@@ -180,8 +180,8 @@ describe("onLoad", () => {
     const regenerate = registered.find((c) => c.name === "castmate-regenerate")!;
     await regenerate.executes({ userId: 7 }, undefined as never);
     // onLoad wrote an empty config; a second write with the new path:
-    const { loadStore } = await import("../../src/store");
-    const { writeIngestConfig, ingestConfigPath } = await import("../../src/ingest-config");
+    const { loadStore } = await import("../../src/services/store");
+    const { writeIngestConfig, ingestConfigPath } = await import("../../src/services/ingest-config");
     const users = Object.values((await loadStore(ctx.dataPath)).users);
     await writeIngestConfig(ctx.dataPath, users);
     const text = await Bun.file(ingestConfigPath(ctx.dataPath)).text();
