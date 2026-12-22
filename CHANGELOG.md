@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.9
+
+### Fixed
+
+- Publish auth hook answers with a JSON object (`{}`) instead of plain text;
+  the sidecar parses the hook body as JSON (claims map) and logged
+  "cannot unmarshal string" for every allowed publish.
+
 ## 0.3.8
 
 ### Added
