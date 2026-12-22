@@ -16,6 +16,7 @@
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
 import { isAllowedByRoles } from "./roles";
 import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
+import { DEFAULT_QUALITY, QUALITY_PRESETS, normalizeQuality } from "./quality";
 import type { Logger, StreamManager } from "./stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "./types";
 
@@ -49,6 +50,8 @@ export interface ActionDeps {
   roleIds?: (userId: number) => Promise<number[]>;
   /** `allowedRoleIds` from the settings; empty means everyone may see. */
   allowedRoleIds?: () => string[];
+  /** Caller's quality preset (castmate-quality), undefined = default. */
+  quality?: (userId: number) => Promise<string | undefined>;
 }
 
 /** Public HLS base for the viewer: hlsHost over publishHost, default 8888. */
@@ -172,6 +175,20 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
       rtmp: rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, path),
       srt: srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, path),
       hlsUrl: hlsUrlFor(deps.mediaMtx, path),
+    };
+  }
+  // Quality choice: always visible, with the OBS values behind the preset.
+  {
+    const stored = deps.quality ? await deps.quality(userId).catch(() => undefined) : undefined;
+    const preset = normalizeQuality(stored) ?? DEFAULT_QUALITY;
+    const q = QUALITY_PRESETS[preset];
+    snapshot.quality = {
+      preset,
+      width: q.width,
+      height: q.height,
+      fps: q.fps,
+      videoBitrateKbps: q.videoBitrateKbps,
+      audioBitrateKbps: q.audioBitrateKbps,
     };
   }
   if (!channelId) snapshot.hint = "Join a voice channel to stream or watch.";

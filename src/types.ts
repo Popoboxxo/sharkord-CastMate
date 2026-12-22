@@ -106,6 +106,10 @@ export const MANAGE_PLUGINS = "MANAGE_PLUGINS" as Permission;
  * only type aliases get an implicit index signature that satisfies it.
  */
 export type CastMateCommands = {
+  "castmate-quality": {
+    args: { preset?: string };
+    response: string;
+  };
   "castmate-me": {
     args: Record<string, never>;
     response: string;
@@ -205,6 +209,15 @@ export interface StatusSnapshot {
   voiceReady: boolean;
   /** Settings the user can copy: the client never sees the secret. */
   publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
+  /** Caller's chosen capture preset + OBS advice values (Quality choice). */
+  quality?: {
+    preset: "hoch" | "mittel" | "niedrig";
+    width: number;
+    height: number;
+    fps: number;
+    videoBitrateKbps: number;
+    audioBitrateKbps: number;
+  };
 }
 
 export type CastMateActions = {

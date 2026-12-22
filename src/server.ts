@@ -29,6 +29,7 @@ import { writeIngestConfig } from "./ingest-config";
 import { resolveMediaMtxConfig } from "./platform";
 import { PresenceBook } from "./presence";
 import { buildStartPing, buildStopSummary } from "./notify";
+import { getQuality, handleQuality } from "./quality";
 import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "./roles";
 import { listActivePaths } from "./platform";
 import { loadStore } from "./store";
@@ -150,6 +151,21 @@ export function registerCommands(ctx: PluginContext<CastMateContract>, deps: Han
     description: "Show MediaMTX reachability and your CastMate path.",
     ephemeral: true,
     executes: async (invoker) => handleStatus(deps, invoker.userId),
+  });
+
+  ctx.commands.register({
+    name: "castmate-quality",
+    description: "Choose your stream quality preset (hoch/mittel/niedrig) and see the OBS values.",
+    args: [
+      {
+        name: "preset",
+        description: "hoch, mittel or niedrig (omit to see the current preset and all choices).",
+        type: "string",
+        required: false,
+      },
+    ],
+    ephemeral: true,
+    executes: async (invoker, args) => handleQuality(deps.dataPath, invoker.userId, (args as { preset?: string } | undefined)?.preset),
   });
 
   ctx.commands.register({
@@ -406,6 +422,7 @@ export async function createRuntime(
     },
     roleIds: async (userId) => (await ctx.users.get(userId))?.roleIds ?? [],
     allowedRoleIds: allowedNow,
+    quality: (userId) => getQuality(ctx.dataPath, userId),
   };
 
   const unsubscribers: Array<() => void> = [];

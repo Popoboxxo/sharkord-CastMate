@@ -53,6 +53,14 @@ export interface StatusSnapshot {
   /** See StatusSnapshot.voiceReady: channel joined but runtime idle. */
   voiceReady?: boolean;
   publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
+  quality?: {
+    preset: string;
+    width: number;
+    height: number;
+    fps: number;
+    videoBitrateKbps: number;
+    audioBitrateKbps: number;
+  };
 }
 
 const EMPTY_STATUS: StatusSnapshot = {
@@ -240,6 +248,11 @@ export function CastMateCard() {
         <Badge icon="📡" tone={status.mediaMtxReachable ? "accent" : "muted"}>
           {status.mediaMtxReachable ? "Ingest up" : "Ingest down"}
         </Badge>
+        {status.quality && (
+          <Badge icon="⚙" tone="muted">
+            {status.quality.preset} · {status.quality.width}x{status.quality.height}@{status.quality.fps}
+          </Badge>
+        )}
       </div>
       {status.hint && (
         <p style={{ margin: "0 0 8px 0", fontSize: tokens.fontSm, color: tokens.textMuted }}>
@@ -327,4 +340,4 @@ export const components: TPluginComponentsMapBySlotId = {
   [SLOT.HOME_SCREEN]: [CastMateCard],
 };
 
-export const pages = [{ id: "streams", label: "Streams", component: StreamsPage }];
+export const pages = [{ id: "streams", label: "CastMate", component: StreamsPage }];

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.7
+
+- **Quality choice** (`/castmate-quality [hoch|mittel|niedrig]`): per-user preset
+  stored in `quality.json`; the card shows `preset · WxH@fps`, the status answer
+  carries the OBS values (`quality`), and the command prints the full OBS advice
+  (resolution, fps, video/audio bitrate). No server-side transcoding — MediaMTX
+  passes through what OBS sends.
+- **Discoverability**: the page is labelled **CastMate** instead of "Streams"
+  (same name as plugin/command prefix).
+
 ## 0.3.6
 
 Port from stream-with-friends restored on the 0.3.x line (the 0.3.0 refactor had

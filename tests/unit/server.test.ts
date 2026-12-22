@@ -90,6 +90,7 @@ describe("onLoad", () => {
     await onLoad(ctx as never);
     expect(registered.map((c) => c.name).sort()).toEqual([
       "castmate-me",
+      "castmate-quality",
       "castmate-regenerate",
       "castmate-revoke",
       "castmate-revoke-all",
