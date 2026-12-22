@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { startStream, type ActionDeps } from "../../src/actions";
-import { authQuery, authorizeMediamtx, streamKeyWithAuth } from "../../src/auth";
+import { authQuery, authorizeMediamtx, createMediamtxAuthHandler, streamKeyWithAuth } from "../../src/auth";
 import { startBitrateWatch } from "../../src/bitrate-watch";
 import { installFfmpeg } from "../../src/ffmpeg-install";
 import { issueSecret } from "../../src/registration";
@@ -91,6 +91,28 @@ describe("publish auth", () => {
     const query = authQuery(registration.path, secret);
     expect((await authorizeMediamtx(dataPath, { action: "publish", path: registration.path, query })).allow).toBe(true);
     expect(streamKeyWithAuth("9-nine", registration.path, secret)).toBe(`9-nine${query}`);
+  });
+});
+
+describe("auth HTTP handler", () => {
+  const call = async (handler: (req: never, res: never) => Promise<void>, body: unknown) => {
+    const res: { statusCode: number; body?: string; headers: Record<string, string>; setHeader: (k: string, v: string) => void; end: (b?: string) => void } = {
+      statusCode: 0, headers: {}, setHeader(k, v) { this.headers[k] = v; }, end(b) { this.body = b ?? ""; },
+    };
+    const req = (async function* () { yield Buffer.from(JSON.stringify(body)); })();
+    await handler(req as never, res as never);
+    return res;
+  };
+  it("answers 200 with a JSON object for allowed publishes and 401 otherwise", async () => {
+    const dataPath = mkdtempSync(join(tmpdir(), "cmate-authh-"));
+    const { registration, secret } = await issueSecret({ dataPath, userId: 3, displayName: "Three" });
+    const handler = createMediamtxAuthHandler(dataPath);
+    const ok = await call(handler, { action: "publish", path: registration.path, password: secret });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toBe("{}");
+    const bad = await call(handler, { action: "publish", path: registration.path, password: "nope" });
+    expect(bad.statusCode).toBe(401);
+    expect(bad.body).toContain("invalid secret");
   });
 });
 

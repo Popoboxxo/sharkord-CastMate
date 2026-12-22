@@ -104,8 +104,10 @@ export function createMediamtxAuthHandler(dataPath: string, log?: (message: stri
     }
     const decision = await authorizeMediamtx(dataPath, body);
     if (decision.allow) {
+      // The auth hook response body is parsed as a JSON object (claims map).
       res.statusCode = 200;
-      res.end("ok");
+      res.setHeader("content-type", "application/json");
+      res.end("{}");
       return;
     }
     const message = `publish rejected (${decision.reason ?? "denied"}): path=${String(body.path ?? "")} ip=${String(body.ip ?? "")}`;
@@ -120,7 +122,8 @@ export function createMediamtxAuthHandler(dataPath: string, log?: (message: stri
       addStreamLog(owner.userId, `Publish rejected: ${decision.reason ?? "denied"}. Use the stream key from /castmate-regenerate (it includes the auth parameters).`, true);
     }
     res.statusCode = 401;
-    res.end(decision.reason ?? "unauthorized");
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ error: decision.reason ?? "unauthorized" }));
   };
 }
 
