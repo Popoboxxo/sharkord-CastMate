@@ -12,10 +12,10 @@
  */
 
 import { getRegistration, issueSecret, revokeAll, revokeOwnSecret, revokeUser } from "../services/registration";
-import { streamKeyWithAuth } from "../services/auth";
+import { authQuery, streamKeyWithAuth } from "../services/auth";
 import { isInstallArmed, probeFfmpeg } from "../services/dependency-install";
 import { getStreamLog } from "../services/stream-log";
-import { displayPath, rtmpUrl, srtUrl } from "../services/paths";
+import { displayPath, rtmpUrl, srtUrl, whipUrl } from "../services/paths";
 import { probeMediaMtx } from "../services/platform";
 import type { MediaMtxConfig, MediaMtxProbe } from "../types";
 import { MANAGE_PLUGINS } from "../types";
@@ -63,6 +63,7 @@ export async function handleMe(deps: HandlerDeps, userId: number): Promise<strin
     `Secret: ${reg.secretHash ? "set (regenerate to see a new one)" : "none (revoked - run /castmate-regenerate)"}`,
     `OBS RTMP server: ${rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, reg.path)}`,
     `OBS SRT URL: ${srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, reg.path)}`,
+    `OBS WHIP URL: ${whipUrl(deps.mediaMtx.publishHost, deps.mediaMtx.whipPort, reg.path)}?user=...&pass=... (auth parameters - shown once by /castmate-regenerate)`,
     `OBS stream key: ${reg.path.split("/").pop() ?? reg.path}?user=...&pass=... (auth parameters - shown once by /castmate-regenerate)`,
   ].join("\n");
 }
@@ -92,6 +93,7 @@ export async function handleRegenerate(deps: HandlerDeps, userId: number): Promi
     `OBS stream key: ${streamKeyWithAuth(slug, registration.path, secret)}`,
     `RTMP publish: ${rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, registration.path)}`,
     `SRT publish:  ${srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, registration.path)}`,
+    `WHIP publish: ${whipUrl(deps.mediaMtx.publishHost, deps.mediaMtx.whipPort, registration.path)}${authQuery(registration.path, secret)}`,
     `Secret: ${secret}`,
     "",
     "Store it now - it is shown only this once and cannot be recovered.",

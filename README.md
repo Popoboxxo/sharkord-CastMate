@@ -81,7 +81,7 @@ bun run build
 | Streaming Server | MediaMTX 1.12.2 |
 | NAT Traversal | CoTURN |
 | Platform | Sharkord Plugin SDK 0.0.18 |
-| Protocols | RTMP/SRT (publish), WebRTC/WHEP (consume) |
+| Protocols | RTMP/SRT (publish), WHIP (publish), WebRTC/WHEP (consume) |
 
 ## Credits
 
