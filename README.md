@@ -45,6 +45,25 @@ MediaMTX configuration is never written by the plugin. It is read via the REST
 API only; `authMethod internal` + `user any` is reported as a warning in
 `/castmate-status`.
 
+## Settings
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `maxStreams` | number | `6` | Max concurrent CastMate streams per voice channel |
+| `ffmpegPath` | string | `""` | Optional ffmpeg override; empty = plugin `bin/ffmpeg`, then PATH |
+| `dependencyInstall` | string | `""` | Safety gate for `/castmate-install-deps`: exactly `install` (auto-cleared on success) |
+| `ffmpegDownloadUrl` | string | pinned per platform | Raw ffmpeg-static b6.1.1 asset URL |
+| `ffmpegDownloadSha256` | string | pinned per platform | Expected SHA-256; nothing is written on mismatch |
+| `ffprobeDownloadUrl` | string | pinned per platform | Raw ffprobe-static b6.1.1 asset URL |
+| `ffprobeDownloadSha256` | string | pinned per platform | Expected SHA-256; nothing is written on mismatch |
+| `ffmpegTimeoutMin` | number | `10` | Download timeout in minutes (1-60, else 10) |
+| `maxBitrateKbps` | number | `0` | 0 = no limit; streams above the limit for ~15 s are stopped and blocked for 1 min |
+| `stopOnLeave` | boolean | `true` | Stop a stream when its owner leaves voice |
+| `followChannelSwitch` | boolean | `true` | Move the stream with its owner on channel switch |
+| `pollIntervalMs` | number | `4000` | MediaMTX polling interval (ms) |
+| `defaultProtocol` | enum | `rtmp` | Default ingest protocol shown in the UI |
+| `allowedRoleIds` | string | `""` | Empty = everyone; otherwise comma-separated role ids allowed to see/join streams |
+
 ## Development
 
 ```bash

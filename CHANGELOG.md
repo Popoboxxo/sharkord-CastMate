@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.13] - 2026-12-22
+
+### Added
+
+- Settings `ffprobeDownloadUrl` and `ffprobeDownloadSha256` (pinned raw ffprobe-static b6.1.1 defaults); ffprobe install uses them after the same HTTPS/SHA-256 checks.
+- README "Settings" section; `DEPENDENCIES.md` canonical table + guard test (`tests/unit/dependencies-doc.test.ts`).
+
 ## [0.3.12] - 2026-12-22
 
 ### Changed
