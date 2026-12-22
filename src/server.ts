@@ -31,7 +31,7 @@ import { createMediamtxAuthHandler } from "./services/auth";
 import { writeIngestConfig } from "./services/ingest-config";
 import { kickActiveConnections, resolveMediaMtxConfig } from "./services/platform";
 import { clampNumber } from "./utils/numbers";
-import { ffmpegBuildForHost, installFfmpeg, installFfprobe, isInstallArmed, probeFfmpeg, resolveFfmpegBin } from "./services/dependency-install";
+import { ffmpegBuildForHost, ffprobeBuildForHost, installFfmpeg, installFfprobe, isInstallArmed, probeFfmpeg, resolveFfmpegBin } from "./services/dependency-install";
 import { addStreamLog, clearStreamLog, getStreamLog } from "./services/stream-log";
 import { getStreamBlock } from "./services/stream-blocks";
 import { PresenceBook } from "./services/presence";
@@ -274,6 +274,8 @@ export interface CastMateSettings {
   dependencyInstall: () => string;
   ffmpegDownloadUrl: () => string;
   ffmpegDownloadSha256: () => string;
+  ffprobeDownloadUrl: () => string;
+  ffprobeDownloadSha256: () => string;
   clearInstallGate: () => void;
   ffmpegTimeoutMin: () => number;
 }
@@ -317,6 +319,20 @@ name: "ffmpeg SHA-256",
 description: "Erwartete SHA-256 der Datei; bei Abweichung wird nichts geschrieben.",
       type: "string" as const,
       defaultValue: ffmpegBuildForHost()?.sha256 ?? "",
+    },
+    {
+      key: "ffprobeDownloadUrl",
+      name: "ffprobe Download-URL (empfohlen)",
+      description: "Gepinnte ffprobe-Download-URL (gleiches Release wie ffmpeg), vorbelegt fuer die Server-Plattform.",
+      type: "string" as const,
+      defaultValue: ffprobeBuildForHost()?.url ?? "",
+    },
+    {
+      key: "ffprobeDownloadSha256",
+      name: "ffprobe SHA-256",
+      description: "Erwartete SHA-256 der ffprobe-Datei; bei Abweichung wird nichts geschrieben.",
+      type: "string" as const,
+      defaultValue: ffprobeBuildForHost()?.sha256 ?? "",
     },
     {
       key: "ffmpegTimeoutMin",
@@ -383,6 +399,8 @@ description: "Leer = alle duerfen Streams sehen. Gesetzt: nur Mitglieder dieser 
     dependencyInstall: () => String(settings.get("dependencyInstall") ?? ""),
     ffmpegDownloadUrl: () => String(settings.get("ffmpegDownloadUrl") ?? ""),
     ffmpegDownloadSha256: () => String(settings.get("ffmpegDownloadSha256") ?? ""),
+    ffprobeDownloadUrl: () => String(settings.get("ffprobeDownloadUrl") ?? ""),
+    ffprobeDownloadSha256: () => String(settings.get("ffprobeDownloadSha256") ?? ""),
     clearInstallGate: () => {
       const setter = (settings as unknown as { set?: (key: string, value: string) => void }).set;
       try {
@@ -709,6 +727,8 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
       runtime.manager.setFfmpegPath(result.path);
       const probe = await installFfprobe({
         dataPath: ctx.dataPath,
+        url: settings.ffprobeDownloadUrl(),
+        sha256: settings.ffprobeDownloadSha256(),
         timeoutMs: settings.ffmpegTimeoutMin() * 60_000,
       }).catch(() => ({ ok: false as const, message: "ffprobe install failed" }));
       if (!probe.ok) ctx.logger.error(`[sharkord-castmate] ${probe.message}`);
