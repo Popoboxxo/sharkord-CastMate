@@ -114,7 +114,7 @@ export type CastMateCommands = {
     args: Record<string, never>;
     response: string;
   };
-  "castmate-ffmpeg": {
+  "castmate-install-deps": {
     args: Record<string, never>;
     response: string;
   };

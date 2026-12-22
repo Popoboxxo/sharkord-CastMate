@@ -1,5 +1,27 @@
 # Changelog
 
+[0.3.11] - 2026-12-22
+
+### Changed
+
+- **Dependency schema matches the plugin suite**: `autoInstallFfmpeg` is replaced
+  by the safety gate `dependencyInstall` (must contain exactly `install`); new
+  settings `ffmpegDownloadUrl` and `ffmpegDownloadSha256` (pinned raw
+  ffmpeg-static b6.1.1 asset for the server platform). Downloads only happen
+  with the gate armed, after HTTPS/SHA-256/`-version` checks; failed checks
+  write nothing.
+- `/castmate-ffmpeg` is renamed to `/castmate-install-deps` (MANAGE_PLUGINS,
+  ephemeral, admin check inside the handler); on success it clears the gate.
+  Automatic install on load now also requires the gate; otherwise the log
+  points to the command.
+- ffmpeg/ffprobe now live in `<pluginData>/bin` (was plugin data root) and the
+  installer core is shared as `src/services/dependency-install.ts`.
+- Settings wording: `allowedRoleIds` text is English like the rest.
+
+### Fixed
+
+- `handleFfmpeg` checks MANAGE_PLUGINS itself instead of relying on `requires` only.
+
 ## 0.3.10
 
 ### Fixed
