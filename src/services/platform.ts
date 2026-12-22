@@ -8,7 +8,8 @@
  *     is missing (authMethod internal + user any = everyone may publish).
  */
 
-import type { MediaMtxConfig, MediaMtxPath, MediaMtxPathsResponse, MediaMtxProbe } from "./types";
+import type { MediaMtxConfig, MediaMtxPath, MediaMtxPathsResponse, MediaMtxProbe } from "../types";
+import { errorMessage } from "../utils/error";
 
 const PROBE_TIMEOUT_MS = 3000;
 
@@ -116,12 +117,12 @@ export async function probeMediaMtx(
       const global = (await apiGet(config, "/v3/config/global/get")) as MediaMtxGlobalConfig;
       warnings = analyzeAuthConfig(global);
     } catch (err) {
-      warnings = [`auth configuration not readable: ${err instanceof Error ? err.message : String(err)}`];
+      warnings = [`auth configuration not readable: ${errorMessage(err)}`];
     }
 
     return { reachable: true, authPerPath: warnings.length === 0, warnings, activePaths };
   } catch (err) {
-    return { reachable: false, error: err instanceof Error ? err.message : String(err) };
+    return { reachable: false, error: errorMessage(err) };
   }
 }
 
@@ -143,7 +144,7 @@ export async function listActivePaths(
     );
     return { paths };
   } catch (err) {
-    return { paths: [], error: err instanceof Error ? err.message : String(err) };
+    return { paths: [], error: errorMessage(err) };
   }
 }
 
@@ -185,7 +186,7 @@ export async function patchPathConfig(
     if (!res.ok) return { ok: false, error: `PATCH ${pathName} -> HTTP ${res.status}` };
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, error: errorMessage(err) };
   }
 }
 

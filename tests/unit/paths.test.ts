@@ -6,7 +6,7 @@ import {
   rtmpUrl,
   slugify,
   srtUrl,
-} from "../../src/paths";
+} from "../../src/services/paths";
 
 describe("slugify", () => {
   it("lowercases and replaces separators with dashes", () => {

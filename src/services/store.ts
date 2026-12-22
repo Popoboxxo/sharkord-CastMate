@@ -10,7 +10,7 @@
 
 import { chmod, mkdir, open, readFile, rename } from "fs/promises";
 import { join } from "path";
-import type { Registration, RegistrationStore } from "./types";
+import type { Registration, RegistrationStore } from "../types";
 
 export const STORE_FILE = "registrations.json";
 export const STORE_MODE = 0o600;

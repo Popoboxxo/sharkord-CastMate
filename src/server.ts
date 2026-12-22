@@ -15,7 +15,7 @@
  */
 
 import type { Permission, PluginContext, UnloadPluginContext } from "@sharkord/plugin-sdk";
-import { buildStatus, startStream, stopStream, type ActionDeps } from "./actions";
+import { buildStatus, startStream, stopStream, type ActionDeps } from "./actions/handlers";
 import {
   handleFfmpeg,
   handleLog,
@@ -26,25 +26,26 @@ import {
   handleRevokeUser,
   handleStatus,
   type HandlerDeps,
-} from "./commands";
-import { createMediamtxAuthHandler } from "./auth";
-import { writeIngestConfig } from "./ingest-config";
-import { kickActiveConnections, resolveMediaMtxConfig } from "./platform";
+} from "./commands/handlers";
+import { createMediamtxAuthHandler } from "./services/auth";
+import { writeIngestConfig } from "./services/ingest-config";
+import { kickActiveConnections, resolveMediaMtxConfig } from "./services/platform";
+import { clampNumber } from "./utils/numbers";
 import { ffmpegBuildForHost, installFfmpeg, installFfprobe, isInstallArmed, probeFfmpeg, resolveFfmpegBin } from "./services/dependency-install";
-import { addStreamLog, clearStreamLog, getStreamLog } from "./stream-log";
-import { getStreamBlock } from "./stream-blocks";
-import { PresenceBook } from "./presence";
-import { buildStartPing, buildStopSummary } from "./notify";
-import { getQuality, handleQuality } from "./quality";
-import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "./roles";
-import { listActivePaths } from "./platform";
-import { loadStore } from "./store";
-import { StreamRegistry } from "./stream-registry";
-import { StreamManager, type StreamManagerDeps } from "./stream-manager";
+import { addStreamLog, clearStreamLog, getStreamLog } from "./services/stream-log";
+import { getStreamBlock } from "./services/stream-blocks";
+import { PresenceBook } from "./services/presence";
+import { buildStartPing, buildStopSummary } from "./services/notify";
+import { getQuality, handleQuality } from "./services/quality";
+import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "./services/roles";
+import { listActivePaths } from "./services/platform";
+import { loadStore } from "./services/store";
+import { StreamRegistry } from "./services/stream-registry";
+import { StreamManager, type StreamManagerDeps } from "./services/stream-manager";
 import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig, type MediaMtxPath } from "./types";
 import { spawn as nodeSpawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
-import type { SpawnFn } from "./bridge";
+import type { SpawnFn } from "./services/bridge";
 
 /**
  * Kills bridge ffmpeg processes that no instance tracks any more.
@@ -238,22 +239,22 @@ export function registerStreamCommands(ctx: PluginContext<CastMateContract>, act
 /** Registers the S2 actions the client slots call (CMATE-048: three args). */
 export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps: ActionDeps): void {
   ctx.actions.register({
-    name: "status",
+    name: "castmate:status",
     description: "CastMate status for the calling user.",
     executes: async (invoker) => buildStatus(actionDeps, invoker.userId),
   });
   ctx.actions.register({
-    name: "start",
+    name: "castmate:start",
     description: "Start bridging your ingest into your voice channel.",
     executes: async (invoker, payload) => startStream(actionDeps, invoker.userId, payload?.path),
   });
   ctx.actions.register({
-    name: "stop",
+    name: "castmate:stop",
     description: "Stop your own stream.",
     executes: async (invoker) => stopStream(actionDeps, invoker.userId),
   });
   ctx.actions.register({
-    name: "paths",
+    name: "castmate:paths",
     description: "Your RTMP/SRT publish URLs (no secret).",
     executes: async (invoker) => {
       const snapshot = await buildStatus(actionDeps, invoker.userId);
@@ -283,15 +284,15 @@ export async function registerSettings(
   const settings = await ctx.settings.register([
     {
       key: "maxStreams",
-      name: "Max streams per voice channel",
-      description: "How many CastMate streams can run in one voice channel at once.",
+name: "Max. Streams pro Voice-Kanal",
+description: "Wie viele CastMate-Streams gleichzeitig in einem Voice-Kanal laufen duerfen.",
       type: "number" as const,
       defaultValue: DEFAULT_MAX_STREAMS,
     },
     {
       key: "ffmpegPath",
-      name: "ffmpeg binary",
-      description: "Path to ffmpeg; empty = plugin data directory, then PATH.",
+name: "ffmpeg-Binary (Override)",
+description: "Pfad zu ffmpeg; leer = vom Plugin installiertes bin/ffmpeg, dann PATH.",
       type: "string" as const,
       defaultValue: "",
     },
@@ -305,59 +306,57 @@ export async function registerSettings(
     },
     {
       key: "ffmpegDownloadUrl",
-      name: "ffmpeg Download-URL (empfohlen)",
-      description: "Pinned ffmpeg download URL, pre-filled for the server platform.",
+name: "ffmpeg Download-URL (empfohlen)",
+description: "Gepinnte ffmpeg-Download-URL, vorbelegt fuer die Server-Plattform.",
       type: "string" as const,
       defaultValue: ffmpegBuildForHost()?.url ?? "",
     },
     {
       key: "ffmpegDownloadSha256",
-      name: "ffmpeg SHA-256",
-      description: "Expected SHA-256 of the download; nothing is written on mismatch.",
+name: "ffmpeg SHA-256",
+description: "Erwartete SHA-256 der Datei; bei Abweichung wird nichts geschrieben.",
       type: "string" as const,
       defaultValue: ffmpegBuildForHost()?.sha256 ?? "",
     },
     {
       key: "ffmpegTimeoutMin",
-      name: "ffmpeg download timeout (minutes)",
-      description: "Longest wait per download attempt. Values outside 1-60 fall back to 10.",
+name: "Download-Timeout (Minuten)",
+description: "Maximale Wartezeit pro Download; Werte ausserhalb 1-60 fallen auf 10 zurueck.",
       type: "number" as const,
       defaultValue: 10,
     },
     {
       key: "maxBitrateKbps",
-      name: "Max stream bitrate (kbps)",
-      description:
-        "0 = no limit. A stream that stays above the limit for about 15 seconds is stopped and the streamer is blocked for one minute.",
+name: "Max. Stream-Bitrate (kbps)",
+description: "0 = kein Limit. Bleibt ein Stream etwa 15 Sekunden darueber, wird er gestoppt und der Streamer eine Minute gesperrt.",
       type: "number" as const,
       defaultValue: 0,
     },
     {
       key: "stopOnLeave",
-      name: "Stop stream when the streamer leaves voice",
-      description: "End a stream when its owner leaves the voice channel.",
+name: "Stream stoppen, wenn Streamer den Voice verlaesst",
+description: "Beendet einen Stream, wenn sein Besitzer den Voice-Kanal verlaesst.",
       type: "boolean" as const,
       defaultValue: true,
     },
     {
       key: "followChannelSwitch",
-      name: "Move stream with its streamer",
-      description:
-        "When the streamer switches voice channels, the stream moves along instead of ending.",
+name: "Stream folgt dem Streamer beim Kanalwechsel",
+description: "Wird der Streamer in einen anderen Voice-Kanal verschoben, wandert der Stream mit.",
       type: "boolean" as const,
       defaultValue: true,
     },
     {
       key: "pollIntervalMs",
-      name: "MediaMTX poll interval (ms)",
-      description: "How often the plugin asks MediaMTX which paths are live.",
+name: "MediaMTX-Abfrageintervall (ms)",
+description: "Wie oft das Plugin MediaMTX fragt, welche Pfade live sind.",
       type: "number" as const,
       defaultValue: 4000,
     },
     {
       key: "defaultProtocol",
-      name: "Default ingest protocol",
-      description: "Protocol suggested to streamers.",
+name: "Standard-Ingest-Protokoll",
+description: "Protokoll, das fuer neue Registrierungen vorgeschlagen wird.",
       type: "enum" as const,
       defaultValue: "rtmp",
       options: [
@@ -367,23 +366,18 @@ export async function registerSettings(
     },
     {
       key: "allowedRoleIds",
-      name: "Restrict streams to roles (role ids, comma-separated)",
-      description:
-        "Empty = everyone may see streams. Set: only members of these roles see streams, and non-members are rejected from joining voice (when the host offers the onBeforeVoiceJoin hook).",
+name: "Streams auf Rollen beschraenken (Rollen-IDs, kommagetrennt)",
+description: "Leer = alle duerfen Streams sehen. Gesetzt: nur Mitglieder dieser Rollen sehen die Streams und duerfen dem Voice nicht beitreten (sofern der Host den onBeforeVoiceJoin-Hook anbietet).",
       type: "string" as const,
       defaultValue: "",
     },
   ]);
-  const rawTimeout = Number(settings.get("ffmpegTimeoutMin") ?? 10);
-  const timeoutMinutes = Number.isFinite(rawTimeout) && rawTimeout >= 1 && rawTimeout <= 60 ? Math.floor(rawTimeout) : 10;
+  const timeoutMinutes = Math.floor(clampNumber(settings.get("ffmpegTimeoutMin"), 1, 60, 10));
   return {
     maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
     ffmpegPath: () => resolveFfmpegBin(String(settings.get("ffmpegPath") ?? ""), ctx.dataPath),
     allowedRoleIds: () => parseAllowedRoleIds(settings.get("allowedRoleIds") ?? ""),
-    maxBitrateKbps: () => {
-      const raw = Number(settings.get("maxBitrateKbps") ?? 0);
-      return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
-    },
+    maxBitrateKbps: () => Math.floor(clampNumber(settings.get("maxBitrateKbps"), 0, 100_000, 0)),
     stopOnLeave: () => Boolean(settings.get("stopOnLeave") ?? true),
     followChannelSwitch: () => Boolean(settings.get("followChannelSwitch") ?? true),
     dependencyInstall: () => String(settings.get("dependencyInstall") ?? ""),
@@ -442,7 +436,7 @@ export async function createRuntime(
       }
       return true;
     } catch (err) {
-      ctx.logger.debug(`CastMate: permission check failed: ${String(err)}`);
+      ctx.logger.debug(`[sharkord-castmate] permission check failed: ${String(err)}`);
       return true;
     }
   };
@@ -453,7 +447,7 @@ export async function createRuntime(
   }).http;
   httpApi?.post?.(
     "/mediamtx-auth",
-    createMediamtxAuthHandler(ctx.dataPath, (message) => ctx.logger.log(`CastMate: ${message}`)) as never,
+    createMediamtxAuthHandler(ctx.dataPath, (message) => ctx.logger.log(`[sharkord-castmate] ${message}`)) as never,
   );
 
   const channelIdForUser = async (userId: number): Promise<number | undefined> => {
@@ -487,7 +481,7 @@ export async function createRuntime(
       const reg = Object.values(store.users).find((r) => r.path === path);
       return reg ? { userId: reg.userId, secretHash: reg.secretHash } : undefined;
     },
-    voice: ctx.voice,
+    voice: ctx.voice as never,
     ffmpegPath: options.ffmpegPath(),
     maxStreams: options.maxStreams,
     channelIdForUser,
@@ -512,7 +506,7 @@ export async function createRuntime(
         const roles = streamer?.roleIds ?? [];
         const allowed = allowedNow();
         if (isRestrictionActive(allowed) && !isAllowedByRoles(roles, allowed)) {
-          ctx.logger.debug(`CastMate: no live ping for ${entry.path}: streamer is not in the allowed roles`);
+          ctx.logger.debug(`[sharkord-castmate] no live ping for ${entry.path}: streamer is not in the allowed roles`);
           return;
         }
         let label = `channel ${entry.channelId}`;
@@ -583,7 +577,7 @@ export async function createRuntime(
     }),
     ctx.events.on("voice:runtime_closed", ({ channelId }) => {
       void manager.onRuntimeClosed(channelId).catch((err: unknown) => {
-        ctx.logger.error(`CastMate: cleanup after runtime close failed: ${String(err)}`);
+        ctx.logger.error(`[sharkord-castmate] cleanup after runtime close failed: ${String(err)}`);
       });
     }),
     ctx.events.on("user:joined_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
@@ -701,7 +695,7 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
     await runtime.manager.stopByPath(path, "secret rotated");
     const result = await kickActiveConnections(deps.mediaMtx, path).catch(() => ({ kicked: 0 }));
     if (result.kicked > 0) {
-      ctx.logger.log(`CastMate: dropped ${result.kicked} active publisher(s) after secret rotation`);
+      ctx.logger.log(`[sharkord-castmate] dropped ${result.kicked} active publisher(s) after secret rotation`);
     }
   };
   deps.ensureFfmpeg = async () => {
@@ -717,7 +711,7 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
         dataPath: ctx.dataPath,
         timeoutMs: settings.ffmpegTimeoutMin() * 60_000,
       }).catch(() => ({ ok: false as const, message: "ffprobe install failed" }));
-      if (!probe.ok) ctx.logger.error(`CastMate: ${probe.message}`);
+      if (!probe.ok) ctx.logger.error(`[sharkord-castmate] ${probe.message}`);
     }
     return result;
   };
@@ -732,13 +726,13 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
       void deps.ensureFfmpeg().then((result) => {
         if (result.ok) {
           settings.clearInstallGate();
-          ctx.logger.log("CastMate: ffmpeg installed into the plugin data directory");
+          ctx.logger.log("[sharkord-castmate] ffmpeg installed into the plugin data directory");
         } else {
-          ctx.logger.error(`CastMate: ffmpeg install failed: ${result.message}`);
+          ctx.logger.error(`[sharkord-castmate] ffmpeg install failed: ${result.message}`);
         }
       });
     } else {
-      ctx.logger.log("CastMate: ffmpeg fehlt; dependencyInstall auf \"install\" setzen und /castmate-install-deps ausfuehren (oder ffmpeg nach bin/ legen).");
+      ctx.logger.log("[sharkord-castmate] ffmpeg fehlt; dependencyInstall auf \"install\" setzen und /castmate-install-deps ausfuehren (oder ffmpeg nach bin/ legen).");
     }
   }
   // Self-healing before the first tick: a previous instance (or a crash) can
@@ -754,7 +748,7 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
     const store = await loadStore(ctx.dataPath);
     await writeIngestConfig(ctx.dataPath, Object.values(store.users));
   } catch (err) {
-    ctx.logger.error(`CastMate: could not write ingest config: ${String(err)}`);
+    ctx.logger.error(`[sharkord-castmate] could not write ingest config: ${String(err)}`);
   }
 
   ctx.logger.log("CastMate loaded (S2: streams, MediaMTX ingest, voice bridge)");

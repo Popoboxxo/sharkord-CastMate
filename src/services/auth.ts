@@ -7,6 +7,7 @@
  * carry no credentials.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { errorMessage } from "../utils/error";
 import { getStreamLog } from "./stream-log";
 import { listUsers, loadStore } from "./store";
 import { verifySecret } from "./secrets";
@@ -59,7 +60,7 @@ export async function authorizeMediamtx(
   try {
     store = await loadStore(dataPath);
   } catch (err) {
-    return { allow: false, reason: `store unreadable: ${err instanceof Error ? err.message : String(err)}` };
+    return { allow: false, reason: `store unreadable: ${errorMessage(err)}` };
   }
   const registration = listUsers(store).find((entry) => entry.path === path);
   if (!registration) return { allow: false, reason: "unknown path" };

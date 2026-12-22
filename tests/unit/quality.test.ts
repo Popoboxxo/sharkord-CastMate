@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DEFAULT_QUALITY, QUALITY_PRESETS, describeQuality, getQuality, handleQuality, normalizeQuality, qualityAdvice, setQuality } from "../../src/quality";
+import { DEFAULT_QUALITY, QUALITY_PRESETS, describeQuality, getQuality, handleQuality, normalizeQuality, qualityAdvice, setQuality } from "../../src/services/quality";
 
 describe("Qualitätswahl", () => {
   it("normalisiert Aliase und lehnt Unbekanntes ab", () => {

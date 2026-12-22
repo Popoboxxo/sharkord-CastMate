@@ -6,9 +6,9 @@ import {
   revokeAll,
   revokeOwnSecret,
   revokeUser,
-} from "../../src/registration";
-import { verifySecret } from "../../src/secrets";
-import { loadStore, storePath } from "../../src/store";
+} from "../../src/services/registration";
+import { verifySecret } from "../../src/services/secrets";
+import { loadStore, storePath } from "../../src/services/store";
 import { makeTempDataPath } from "../helpers/temp-data";
 
 const displayName = async () => "Max Mustermann";

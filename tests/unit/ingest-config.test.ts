@@ -10,7 +10,7 @@ import {
   ingestConfigPath,
   renderIngestConfig,
   writeIngestConfig,
-} from "../../src/ingest-config";
+} from "../../src/services/ingest-config";
 import type { Registration } from "../../src/types";
 import { makeTempDataPath } from "../helpers/temp-data";
 

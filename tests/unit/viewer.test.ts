@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { buildHlsUrl, DEFAULT_HLS_PORT, hlsPath } from "../../src/viewer";
+import { buildHlsUrl, DEFAULT_HLS_PORT, hlsPath } from "../../src/services/viewer";
 
 describe("hlsPath", () => {
   it("keeps the slash of a MediaMTX path as a separator", () => {

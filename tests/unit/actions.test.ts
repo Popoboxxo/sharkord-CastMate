@@ -4,10 +4,10 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { buildStatus, startStream, stopStream, type ActionDeps } from "../../src/actions";
-import { issueSecret } from "../../src/registration";
-import { StreamRegistry } from "../../src/stream-registry";
-import { StreamManager } from "../../src/stream-manager";
+import { buildStatus, startStream, stopStream, type ActionDeps } from "../../src/actions/handlers";
+import { issueSecret } from "../../src/services/registration";
+import { StreamRegistry } from "../../src/services/stream-registry";
+import { StreamManager } from "../../src/services/stream-manager";
 import { makeTempDataPath } from "../helpers/temp-data";
 
 async function deps(overrides: Partial<ActionDeps> = {}): Promise<ActionDeps> {

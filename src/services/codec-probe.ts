@@ -8,7 +8,8 @@
  * without an error (black tile). This module probes the MediaMTX reader URL
  * with ffprobe and maps the result to an RFC 6184 `profile-level-id`.
  */
-import type { MediaMtxConfig } from "./types";
+import type { MediaMtxConfig } from "../types";
+import { errorMessage } from "../utils/error";
 
 export type ProbedVideo = {
   profile?: string;
@@ -160,15 +161,15 @@ export const probeSourceVideo = async (options: {
     ]);
     clearTimeout(timer);
     if (exitCode !== 0) {
-      loggers?.debug?.(`CastMate: ffprobe failed (exit ${exitCode}): ${stderr.trim().slice(0, 300)}`);
+      loggers?.debug?.(`[sharkord-castmate] ffprobe failed (exit ${exitCode}): ${stderr.trim().slice(0, 300)}`);
       return null;
     }
     const parsed = parseProbeOutput(stdout);
-    if (!parsed) loggers?.debug?.(`CastMate: ffprobe returned no video profile: ${stdout.trim().slice(0, 300)}`);
+    if (!parsed) loggers?.debug?.(`[sharkord-castmate] ffprobe returned no video profile: ${stdout.trim().slice(0, 300)}`);
     return parsed;
   } catch (err) {
     try { proc?.kill("SIGTERM"); } catch { /* */ }
-    loggers?.debug?.(`CastMate: ffprobe could not run: ${err instanceof Error ? err.message : String(err)}`);
+    loggers?.debug?.(`[sharkord-castmate] ffprobe could not run: ${errorMessage(err)}`);
     return null;
   }
 };

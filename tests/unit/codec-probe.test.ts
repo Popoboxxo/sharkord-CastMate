@@ -13,9 +13,9 @@ import {
   parseProbeOutput,
   profileLevelId,
   profileLevelIdsMatch,
-} from "../../src/codec-probe";
-import { buildFfmpegArgs } from "../../src/bridge";
-import { selectVideoCodec } from "../../src/stream-manager";
+} from "../../src/services/codec-probe";
+import { buildFfmpegArgs } from "../../src/services/bridge";
+import { selectVideoCodec } from "../../src/services/stream-manager";
 import type { MediaMtxConfig } from "../../src/types";
 
 const mediaMtx: MediaMtxConfig = {

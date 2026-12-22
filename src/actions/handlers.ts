@@ -13,16 +13,17 @@
  * (florian.schumann@mailbox.org).
  */
 
-import { displayPath, rtmpUrl, srtUrl } from "./paths";
-import { isAllowedByRoles } from "./roles";
-import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
-import { DEFAULT_QUALITY, QUALITY_PRESETS, normalizeQuality } from "./quality";
-import type { Logger, StreamManager } from "./stream-manager";
-import type { MediaMtxConfig, StatusSnapshot } from "./types";
+import { displayPath, rtmpUrl, srtUrl } from "../services/paths";
+import { errorMessage } from "../utils/error";
+import { isAllowedByRoles } from "../services/roles";
+import { buildHlsUrl, DEFAULT_HLS_PORT } from "../services/viewer";
+import { DEFAULT_QUALITY, QUALITY_PRESETS, normalizeQuality } from "../services/quality";
+import type { Logger, StreamManager } from "../services/stream-manager";
+import type { MediaMtxConfig, StatusSnapshot } from "../types";
 
 /** One line for a caught error: message only, never a stack or payload. */
 function describe(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return errorMessage(err);
 }
 
 /** Everything the actions need, injected so tests skip the host. */
@@ -93,7 +94,7 @@ function voiceRuntimeOpen(deps: ActionDeps, channelId: number): boolean {
     deps.manager.voiceState(channelId);
     return true;
   } catch (err) {
-    deps.logger?.debug(`CastMate: no voice runtime for channel ${channelId}: ${describe(err)}`);
+    deps.logger?.debug(`[sharkord-castmate] no voice runtime for channel ${channelId}: ${describe(err)}`);
     return false;
   }
 }

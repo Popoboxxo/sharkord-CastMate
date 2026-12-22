@@ -7,12 +7,12 @@
  * buildStatus (Rollenfilter, Presence-Zahlen, hlsUrl).
  */
 import { describe, expect, it } from "bun:test";
-import { buildStatus, hlsUrlFor, viewerBase, type ActionDeps } from "../../src/actions";
-import { buildStartPing, buildStopSummary, formatDuration } from "../../src/notify";
-import { PresenceBook } from "../../src/presence";
-import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "../../src/roles";
-import { StreamRegistry } from "../../src/stream-registry";
-import { buildHlsUrl, hlsPath } from "../../src/viewer";
+import { buildStatus, hlsUrlFor, viewerBase, type ActionDeps } from "../../src/actions/handlers";
+import { buildStartPing, buildStopSummary, formatDuration } from "../../src/services/notify";
+import { PresenceBook } from "../../src/services/presence";
+import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "../../src/services/roles";
+import { StreamRegistry } from "../../src/services/stream-registry";
+import { buildHlsUrl, hlsPath } from "../../src/services/viewer";
 
 describe("PresenceBook (Zuschauerzahl + Peak)", () => {
   it("zählt den Streamer nicht, Rejoin nicht doppelt, Peak bleibt", () => {

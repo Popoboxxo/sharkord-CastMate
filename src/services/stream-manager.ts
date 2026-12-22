@@ -25,6 +25,7 @@
  */
 
 import { buildFfmpegArgs, spawnBridge, type BridgeHandle, type SpawnFn } from "./bridge";
+import { errorMessage } from "../utils/error";
 import {
   BASELINE_31_PROFILE_LEVEL_ID,
   buildReaderUrl,
@@ -38,7 +39,7 @@ import { startBitrateWatch } from "./bitrate-watch";
 import type { PresenceBook, PresenceStats } from "./presence";
 import { blockStream } from "./stream-blocks";
 import { StreamRegistry } from "./stream-registry";
-import type { MediaMtxConfig, MediaMtxPath, StreamEntry } from "./types";
+import type { MediaMtxConfig, MediaMtxPath, StreamEntry } from "../types";
 
 /** One codec entry of `router.rtpCapabilities`. */
 interface RouterCodec {
@@ -784,5 +785,5 @@ export class StreamManager {
 }
 
 function describe(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return errorMessage(err);
 }

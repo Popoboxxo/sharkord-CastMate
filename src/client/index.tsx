@@ -78,7 +78,7 @@ const EMPTY_STATUS: StatusSnapshot = {
 function useStatus(pollMs = 5000): [StatusSnapshot, () => void] {
   const [status, setStatus] = useState<StatusSnapshot>(EMPTY_STATUS);
   const refresh = useCallback(() => {
-    void callAction<StatusSnapshot>("status", {}).then((next) => {
+    void callAction<StatusSnapshot>("castmate:status", {}).then((next) => {
       if (next) setStatus({ ...EMPTY_STATUS, ...next });
     });
   }, []);
@@ -108,7 +108,7 @@ export function CastMateButton() {
   const onClick = async () => {
     setBusy(true);
     try {
-      await callAction(live ? "stop" : "start", {});
+      await callAction(live ? "castmate:stop" : "castmate:start", {});
       refresh();
     } finally {
       setBusy(false);
@@ -224,7 +224,7 @@ export function CastMateCard() {
   const ingest = state === "ingest";
 
   const primary = async () => {
-    await callAction(live ? "stop" : "start", {});
+    await callAction(live ? "castmate:stop" : "castmate:start", {});
     refresh();
   };
 

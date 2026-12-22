@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { DEFAULT_MAX_STREAMS, StreamRegistry } from "../../src/stream-registry";
+import { DEFAULT_MAX_STREAMS, StreamRegistry } from "../../src/services/stream-registry";
 import type { StreamEntry } from "../../src/types";
 
 function entry(path: string, userId: number, channelId: number, startedAt = 0): StreamEntry {
