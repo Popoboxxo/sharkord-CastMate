@@ -15,9 +15,9 @@
 
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
 import { isAllowedByRoles } from "./roles";
+import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
 import type { Logger, StreamManager } from "./stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "./types";
-import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
 
 /** One line for a caught error: message only, never a stack or payload. */
 function describe(err: unknown): string {
@@ -37,30 +37,21 @@ export interface ActionDeps {
   /** MediaMTX reachability, never throws. */
   isMediaMtxReachable: () => Promise<boolean>;
   /**
-   * Live paths from MediaMTX (/v3/paths/list). When set, the status answer is
-   * filtered by it: the registry alone is never evidence that a stream is live.
+   * True when MediaMTX currently has a publisher on that path.
+   *
+   * Optional so the older mocks keep working; without it the status can only
+   * report "offline", never invent "ingest".
    */
-  listActivePaths?: () => Promise<{ paths: Array<{ name: string }>; error?: string }>;
-  /** Idle timeout in minutes (0 = disabled), echoed in the status answer. */
-  idleTimeoutMinutes?: () => number;
-  /**
-   * Rollen der aufrufenden Person (übernommen aus stream-with-friends). Ohne
-   * diesen Wert gilt jeder als "keine Rolle" - und sieht damit nur Streams,
-   * solange keine Beschränkung gesetzt ist.
-   */
-  roleIds?: (userId: number) => Promise<number[]>;
-  /** `allowedRoleIds` aus den Settings; leer = alle dürfen sehen. */
-  allowedRoleIds?: () => string[];
+  isPathReady?: (path: string) => Promise<boolean>;
   /** Plugin logger; optional so tests can omit it. */
   logger?: Logger;
+  /** Role ids of a user, for the role restriction (empty = unrestricted). */
+  roleIds?: (userId: number) => Promise<number[]>;
+  /** `allowedRoleIds` from the settings; empty means everyone may see. */
+  allowedRoleIds?: () => string[];
 }
 
-/**
- * The public HLS base for the viewer: `hlsHost` when set (it may carry a
- * scheme and port), otherwise the publish host - the one host users already
- * know from their OBS settings. Port: an explicit one in the host wins,
- * otherwise `hlsPort` (default 8888). No secret is involved.
- */
+/** Public HLS base for the viewer: hlsHost over publishHost, default 8888. */
 export function viewerBase(mediaMtx: MediaMtxConfig): { host: string; port: number } {
   return {
     host: mediaMtx.hlsHost ?? mediaMtx.publishHost,
@@ -101,72 +92,78 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
   const channelId = await deps.channelIdForUser(userId);
   const path = await deps.pathForUser(userId);
   const registry = deps.manager.registry;
-  const ownEntry = registry.ownerStream(userId);
   const reachable = await deps.isMediaMtxReachable();
-
-  // Same truth source as the start command: /v3/paths/list. Only a path
-  // MediaMTX reports live may be shown as live - a bridge can outlive its
-  // ingest by one poll interval, and the badge must not be optimistic.
-  // Without the probe (or with MediaMTX unreachable) the registry is all we
-  // know, so it is shown unchanged.
-  const active = deps.listActivePaths ? await deps.listActivePaths() : undefined;
-  const liveByName =
-    active && !active.error
-      ? new Map(active.paths.map((p) => [p.name, p as { name: string; readers?: number }]))
-      : undefined;
-
-  // Rollen-Beschränkung (übernommen aus stream-with-friends): die Sichtbarkeit
-  // hängt am Betrachter, nicht am Streamer. Leere Liste heißt "alle".
-  const allowed = deps.allowedRoleIds?.() ?? [];
-  const callerRoles = deps.roleIds ? await deps.roleIds(userId) : [];
-  const canSee = isAllowedByRoles(callerRoles, allowed);
 
   // A voice channel without a runtime is an expected state, not an error:
   // the user is in a channel but no voice session is active there.
   const voiceReady = channelId === undefined ? false : voiceRuntimeOpen(deps, channelId);
 
+  // "Live" is an assertion about the channel, never about a leftover row.
+  // A registry entry only counts while its bridge is alive *and* it belongs to
+  // the channel the caller is in right now. Anything else is a ghost: the row
+  // survives when a reconnect-looping publisher keeps MediaMTX "ready" (the
+  // poller never sees the path vanish) or when the user changed channels. It
+  // is dropped here so the card cannot promise a stream nobody can see.
+  const candidate = registry.ownerStream(userId);
+  // Grace period: a fresh row belongs to a bridge that is still attaching
+  // (ffmpeg spawn, plain transport, produce). Pruning it in that window would
+  // let the poller and the manual start bridge the same path twice - which is
+  // how one stream ended up as two tiles in the channel.
+  const entryAge = candidate ? Date.now() - candidate.startedAt : 0;
+  const stale = candidate !== undefined && entryAge > 60_000;
+  const bridged =
+    candidate !== undefined &&
+    channelId !== undefined &&
+    candidate.channelId === channelId &&
+    deps.manager.isBridged(candidate.path);
+  if (candidate && !bridged && stale) registry.remove(candidate.path);
+  const ownEntry = bridged ? candidate : undefined;
+
+  // An ingress without a bridge is its own state - OBS is pushing, nobody sees
+  // it - and it is exactly the case that used to be reported as "live".
+  const ingest =
+    ownEntry === undefined && path !== undefined && reachable
+      ? await (deps.isPathReady?.(path) ?? Promise.resolve(false))
+      : false;
+  const ownState: StatusSnapshot["ownState"] = ownEntry ? "live" : ingest ? "ingest" : "offline";
+
+  // Role restriction (from stream-with-friends): visibility hangs on the
+  // viewer, not the streamer. An empty list means everyone sees the streams.
+  const allowed = deps.allowedRoleIds?.() ?? [];
+  const callerRoles = deps.roleIds ? await deps.roleIds(userId) : [];
+  const canSee = isAllowedByRoles(callerRoles, allowed);
+
   const now = Date.now();
   const streams =
     channelId && canSee
-      ? (
-          await Promise.all(
-            registry.listChannel(channelId).map(async (entry) => {
-              const stats = deps.manager.presence?.stats(entry.path);
-              const readers = liveByName?.get(entry.path)?.readers ?? 0;
-              return {
-                path: entry.path,
-                userId: entry.userId,
-                displayName: await deps.displayName(entry.userId),
-                protocol: entry.protocol,
-                startedAt: entry.startedAt,
-                // Anwesenheit gewinnt (Port aus stream-with-friends); die
-                // MediaMTX-Leserzahl ist nur Rückfallebene, solange noch keine
-                // Presence-Zählung läuft.
-                viewers: stats ? stats.viewers : readers,
-                peakViewers: stats?.peakViewers ?? 0,
-                durationSeconds: Math.max(0, Math.round((now - entry.startedAt) / 1000)),
-                hlsUrl: hlsUrlFor(deps.mediaMtx, entry.path),
-              };
-            }),
-          )
-        ).filter((stream) => !liveByName || liveByName.has(stream.path))
+      ? await Promise.all(
+          registry.listChannel(channelId).map(async (entry) => {
+            const stats = deps.manager.presence?.stats(entry.path);
+            return {
+              path: entry.path,
+              userId: entry.userId,
+              displayName: await deps.displayName(entry.userId),
+              protocol: entry.protocol,
+              startedAt: entry.startedAt,
+              // Presence count wins (stream port); 0 until tracked.
+              viewers: stats ? stats.viewers : 0,
+              peakViewers: stats?.peakViewers ?? 0,
+              durationSeconds: Math.max(0, Math.round((now - entry.startedAt) / 1000)),
+              hlsUrl: hlsUrlFor(deps.mediaMtx, entry.path),
+            };
+          }),
+        )
       : [];
-
-  const ownLive = ownEntry !== undefined && (!liveByName || liveByName.has(ownEntry.path));
 
   const snapshot: StatusSnapshot = {
     channelId,
     voiceReady,
-    activeStreams: streams.length,
+    activeStreams: channelId ? registry.countForChannel(channelId) : 0,
     maxStreams: registry.maxStreams(),
-    idleTimeoutMinutes: deps.idleTimeoutMinutes?.() ?? 0,
-    own:
-      ownEntry && ownLive
-        ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol }
-        : null,
+    own: ownEntry ? { path: ownEntry.path, startedAt: ownEntry.startedAt, protocol: ownEntry.protocol } : null,
+    ownState,
     streams,
     mediaMtxReachable: reachable,
-    restricted: allowed.length > 0,
   };
 
   if (path) {
@@ -174,12 +171,18 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
       path: displayPath(path),
       rtmp: rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, path),
       srt: srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, path),
+      hlsUrl: hlsUrlFor(deps.mediaMtx, path),
     };
   }
   if (!channelId) snapshot.hint = "Join a voice channel to stream or watch.";
+  else if (ownState === "ingest")
+    snapshot.hint = path
+      ? `Ingest running on ${displayPath(path)} - not in this channel yet. Start it to bring it in.`
+      : "Ingest running, but not in this channel yet.";
+  else if (!voiceReady && (snapshot.activeStreams ?? 0) > 0)
+    snapshot.hint = "Stream ready, but nobody is in this channel - it starts playing as soon as someone joins the voice channel.";
   else if (!voiceReady) snapshot.hint = "Voice in this channel is idle - start a voice session to go live.";
   else if (!reachable) snapshot.hint = "MediaMTX is not reachable - the ingest sidecar may be down.";
-  else if (ownEntry && !ownLive) snapshot.hint = "Your OBS ingest is not connected - MediaMTX reports no live path.";
   return snapshot;
 }
 

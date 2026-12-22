@@ -47,10 +47,10 @@ export interface MediaMtxConfig {
   publishHost: string;
   rtmpPort: number;
   srtPort: number;
-  /** MediaMTX HLS port for the viewer (default 8888). */
-  hlsPort?: number;
-  /** Optional separate public host for HLS; defaults to publishHost. */
+  /** Optional public HLS host for the viewer (defaults to publishHost). */
   hlsHost?: string;
+  /** Optional public HLS port for the viewer (defaults to 8888). */
+  hlsPort?: number;
 }
 
 /** A single path as reported by GET /v3/paths/list of MediaMTX. */
@@ -58,8 +58,15 @@ export interface MediaMtxPath {
   name: string;
   ready?: boolean;
   readerCount?: number;
-  /** "publisher" while an encoder is pushing, null when idle. */
-  source?: string | null;
+  /**
+   * Who publishes on this path.
+   *
+   * MediaMTX 0.x reported the string "publisher"; 1.x replaced it with an
+   * object such as `{ type: "rtmpConn", id: "…" }`. Comparing against the
+   * string therefore matched nothing on 1.x, which silently emptied every
+   * "is anything publishing?" answer.
+   */
+  source?: string | { type?: string; id?: string } | null;
   /** Bytes in/out, used for the viewer count heuristic of S2. */
   bytesReceived?: number;
   readers?: number;
@@ -133,19 +140,6 @@ export type CastMateCommands = {
     args: Record<string, never>;
     response: string;
   };
-  /** Aliase aus stream-with-friends: gleiche Pfade wie castmate-watch/stop. */
-  "stream-start": {
-    args: { path?: string };
-    response: string;
-  };
-  "stream-stop": {
-    args: Record<string, never>;
-    response: string;
-  };
-  "stream-info": {
-    args: Record<string, never>;
-    response: string;
-  };
 };
 
 /** One stream in the registry: who ingests, where it is bridged, how. */
@@ -176,6 +170,15 @@ export interface StatusSnapshot {
   maxStreams: number;
   /** The caller's own stream, if one is running. */
   own: { path: string; startedAt: number; protocol: StreamEntry["protocol"] } | null;
+  /**
+   * Three-state truth for the caller's own stream, so the UI never claims a
+   * stream nobody can see:
+   * - "live"    -> a bridge runs and sits in the caller's current channel,
+   * - "ingest"  -> MediaMTX has a publisher on the path, but nothing is
+   *                bridged into a channel (OBS is pushing, no one watches),
+   * - "offline" -> neither.
+   */
+  ownState: "offline" | "ingest" | "live";
   /** Every stream in the caller's channel, for the Streams page. */
   streams: Array<{
     path: string;
@@ -184,17 +187,12 @@ export interface StatusSnapshot {
     protocol: StreamEntry["protocol"];
     startedAt: number;
     viewers: number;
-    /** Höchststand seit dem Start (Port aus stream-with-friends). */
-    peakViewers: number;
-    /** Laufzeit in Sekunden, gerundet. */
-    durationSeconds: number;
-    /** HLS playlist URL for the fullscreen viewer (public, no secret). */
+    /** Peak viewer count since start (presence book). */
+    peakViewers?: number;
+    /** HLS playlist URL for the viewer overlay (MediaMTX HLS port). */
     hlsUrl?: string;
+    durationSeconds?: number;
   }>;
-  /** True, wenn `allowedRoleIds` gesetzt ist (die Liste kann dann leer sein). */
-  restricted?: boolean;
-  /** Auto-stop after this many minutes without ingest (0 = disabled). */
-  idleTimeoutMinutes: number;
   /** MediaMTX reachability, never throws. */
   mediaMtxReachable: boolean;
   /** Human readable hint for the UI when something is off. */
@@ -206,7 +204,7 @@ export interface StatusSnapshot {
    */
   voiceReady: boolean;
   /** Settings the user can copy: the client never sees the secret. */
-  publish?: { rtmp: string; srt: string; path: string };
+  publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
 }
 
 export type CastMateActions = {

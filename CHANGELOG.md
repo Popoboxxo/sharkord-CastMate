@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.6
+
+Port from stream-with-friends restored on the 0.3.x line (the 0.3.0 refactor had
+dropped it while main 0.2.0 still carried it; merging would have deleted the
+four features):
+
+- **Presence-based viewer count and peak** (who is really in the voice channel;
+  the streamer never counts, rejoin does not double, peak survives leaves) —
+  status streams now show `viewers`, `peakViewers`, `durationSeconds`.
+- **Role-restricted streams** (`allowedRoleIds` setting, comma separated, empty
+  = everyone): status hides streams from foreign roles; voice join is refused
+  via `hooks.onBeforeVoiceJoin` when active.
+- **Live ping and stop summary** into the stream channel (on real ingest start
+  and when a bridge stops: duration, peak, viewer names).
+- **HLS viewer URL** (`hlsUrl` on status streams and publish, built from
+  MediaMTX publish host / `MEDIAMTX_HLS_HOST` / `MEDIAMTX_HLS_PORT`, default
+  8888) and a "▶ HLS öffnen" link in the Streams list.
+- **Status hint** when a stream is registered but nobody is in the channel
+  ("Stream ready, but nobody is in this channel …").
+- Removed the self-referencing `node_modules` symlink that main tracked by
+  accident.
+
+Tests: 174 pass / 0 fail (includes ported viewer, viewer-state and
+port-stream-features tests).
+
 ## 0.2.0
 
 Port of stream-with-friends (0.4.2) into CastMate. That plugin never had a

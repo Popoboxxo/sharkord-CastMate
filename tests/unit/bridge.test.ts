@@ -23,7 +23,7 @@ const targets = {
 };
 
 describe("buildFfmpegArgs", () => {
-  it("pulls from MediaMTX over RTSP and copies both tracks to RTP", () => {
+  it("copies video and transcodes audio to opus", () => {
     const args = buildFfmpegArgs({ mediaMtx, path: "live/1-alice", targets });
     expect(args).toEqual([
       "-hide_banner",
@@ -35,17 +35,24 @@ describe("buildFfmpegArgs", () => {
       "-an",
       "-f", "rtp",
       "-payload_type", "102",
+      "-ssrc", "22222222",
       "rtp://127.0.0.1:40000?pkt_size=1200",
       "-map", "0:a:0",
-      "-c:a", "copy",
+      // MediaMTX carries AAC, the router advertises opus: copy would send AAC
+      // payloads under an opus declaration, which plays as silence.
+      "-c:a", "libopus",
+      "-b:a", "96k",
+      "-ar", "48000",
+      "-ac", "2",
       "-vn",
       "-f", "rtp",
       "-payload_type", "111",
-      "rtp://127.0.0.1:40001?pkt_size=1200",
+      "-ssrc", "11111111",
+      "rtp://127.0.0.1:40000?pkt_size=1200",
     ]);
   });
 
-  it("never transcodes (always -c copy)", () => {
+  it("never re-encodes video (video stays -c copy)", () => {
     const args = buildFfmpegArgs({ mediaMtx, path: "live/2-bob", targets });
     const copyIndex = args.indexOf("-c");
     expect(args[copyIndex + 1]).toBe("copy");
@@ -53,12 +60,19 @@ describe("buildFfmpegArgs", () => {
     expect(args).not.toContain("-preset");
   });
 
-  it("uses the audio payload type for the audio output only", () => {
+  it("sends both streams to the transport's single RTP port, told apart by SSRC", () => {
     const args = buildFfmpegArgs({ mediaMtx, path: "p", targets });
-    const audioUrl = args.find((a) => a.includes(":40001"));
-    const videoUrl = args.find((a) => a.includes(":40000"));
-    expect(audioUrl).toBe("rtp://127.0.0.1:40001?pkt_size=1200");
-    expect(videoUrl).toBe("rtp://127.0.0.1:40000?pkt_size=1200");
+    const urls = args.filter((a) => a.startsWith("rtp://"));
+    // One plain transport listens on one port; a second port would be a socket
+    // nobody reads (the audio was silent for exactly that reason).
+    expect(urls).toEqual([
+      "rtp://127.0.0.1:40000?pkt_size=1200",
+      "rtp://127.0.0.1:40000?pkt_size=1200",
+    ]);
+    // ffmpeg must use the SSRCs mediasoup knows, or the packets land on a
+    // producer that never matches them - the black-tile bug.
+    expect(args).toContain("22222222");
+    expect(args).toContain("11111111");
   });
 
   it("can pull over RTMP instead", () => {

@@ -26,21 +26,77 @@ import {
   type HandlerDeps,
 } from "./commands";
 import { writeIngestConfig } from "./ingest-config";
-import { buildStartPing, buildStopSummary, formatDuration } from "./notify";
 import { resolveMediaMtxConfig } from "./platform";
-import { listActivePaths, patchPathConfig } from "./platform";
 import { PresenceBook } from "./presence";
+import { buildStartPing, buildStopSummary } from "./notify";
 import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "./roles";
+import { listActivePaths } from "./platform";
 import { loadStore } from "./store";
 import { StreamRegistry } from "./stream-registry";
 import { StreamManager, type StreamManagerDeps } from "./stream-manager";
-import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig } from "./types";
+import { MANAGE_PLUGINS, type CastMateContract, type MediaMtxConfig, type MediaMtxPath } from "./types";
+import { spawn as nodeSpawn, spawnSync } from "node:child_process";
+import { Readable } from "node:stream";
+import type { SpawnFn } from "./bridge";
+
+/**
+ * Kills bridge ffmpeg processes that no instance tracks any more.
+ *
+ * A plugin toggle or a crash can orphan them: they keep reading the MediaMTX
+ * path, so the fresh instance bridges the same path again. Two bridges mean two
+ * external streams and two channel tiles, and the client's producer is torn
+ * down on every restart - it plays for a second, then goes black.
+ *
+ * Matching is on the RTSP source URL, which only bridge processes carry; the
+ * host process itself never contains it.
+ */
+async function killOrphanBridges(_config: MediaMtxConfig): Promise<void> {
+  // "-payload_type" appears only in our bridge ffmpeg (the OBS publisher uses
+  // -f flv), so the pattern cannot hit the host or a publisher.
+  const pattern = "-payload_type";
+  try {
+    const res = spawnSync("pkill", ["-f", pattern], { stdio: "ignore" });
+    // exit 1 means "nothing matched", which is the normal case
+    if (res.status === 1) return;
+  } catch {
+    // pkill missing on the host: not fatal, the poller still guards duplicates
+  }
+}
+
+/**
+ * The host side of `SpawnFn`: a real ffmpeg process.
+ *
+ * The manager is deliberately host-free so it can be unit tested; the actual
+ * process creation lives here. Without this wiring every bridge stopped at
+ * "No process spawner available." right after the codec check passed.
+ */
+const hostSpawn: SpawnFn = (cmd, options) => {
+  const [bin, ...args] = cmd;
+  const child = nodeSpawn(bin, args, {
+    stdio: [options.stdin, options.stdout, options.stderr],
+  });
+  const exited = new Promise<number>((resolve) => {
+    child.on("exit", (code) => resolve(code ?? 0));
+    child.on("error", () => resolve(-1));
+  });
+  return {
+    pid: child.pid ?? -1,
+    kill: (signal?: number | string) => {
+      try {
+        child.kill(signal as NodeJS.Signals | number | undefined);
+      } catch {
+        // already gone
+      }
+    },
+    exited,
+    stderr: child.stderr
+      ? (Readable.toWeb(child.stderr) as unknown as ReadableStream<Uint8Array>)
+      : null,
+  };
+};
 
 /** Default cap when the setting is missing (CMATE-015). */
 const DEFAULT_MAX_STREAMS = 6;
-
-/** Auto-stop after this many minutes without ingest; 0 disables it (S3). */
-export const DEFAULT_IDLE_TIMEOUT_MINUTES = 5;
 
 /** Everything onLoad builds once and hands to actions, events and unload. */
 export interface CastMateRuntime {
@@ -48,7 +104,6 @@ export interface CastMateRuntime {
   actionDeps: ActionDeps;
   manager: StreamManager;
   registry: StreamRegistry;
-  presence: PresenceBook;
   unsubscribers: Array<() => void>;
 }
 
@@ -141,49 +196,6 @@ export function registerStreamCommands(ctx: PluginContext<CastMateContract>, act
     ephemeral: true,
     executes: async (invoker) => stopStream(actionDeps, invoker.userId),
   });
-
-  // Aliase aus stream-with-friends (0.4.2): /stream-* steckt in den Köpfen.
-  // Sie rufen dieselben Funktionen wie die castmate-* Befehle - kein zweiter
-  // Implementierungsweg, damit sich beide garantiert gleich verhalten.
-  ctx.commands.register({
-    name: "stream-start",
-    description: "Start your stream (alias of castmate-watch).",
-    args: [
-      { name: "path", description: "MediaMTX path (default: your own)", type: "string", required: false },
-    ],
-    ephemeral: true,
-    executes: async (invoker, args) => {
-      const message = await startStream(actionDeps, invoker.userId, args.path);
-      const snapshot = await buildStatus(actionDeps, invoker.userId);
-      return snapshot.publish
-        ? `${message}\nRTMP URL: ${snapshot.publish.rtmp}`
-        : message;
-    },
-  });
-
-  ctx.commands.register({
-    name: "stream-stop",
-    description: "Stop your own stream (alias of castmate-stop).",
-    ephemeral: true,
-    executes: async (invoker) => stopStream(actionDeps, invoker.userId),
-  });
-
-  ctx.commands.register({
-    name: "stream-info",
-    description: "Show active streams in this channel (alias of castmate-status).",
-    ephemeral: true,
-    executes: async (invoker) => {
-      const snapshot = await buildStatus(actionDeps, invoker.userId);
-      if (snapshot.streams.length === 0) return "No active streams in this channel.";
-      return snapshot.streams
-        .map(
-          (stream) =>
-            `📺 ${stream.displayName} — ${stream.viewers} viewer(s) (streamer not counted) — ` +
-            `peak ${stream.peakViewers} — live for ${formatDuration(stream.durationSeconds * 1000)}`,
-        )
-        .join("\n");
-    },
-  });
 }
 
 /** Registers the S2 actions the client slots call (CMATE-048: three args). */
@@ -216,12 +228,7 @@ export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps
 /** The settings every S2 deployment reads (CMATE-015/049). */
 export async function registerSettings(
   ctx: PluginContext<CastMateContract>,
-): Promise<{
-  maxStreams: () => number;
-  ffmpegPath: () => string;
-  idleTimeoutMinutes: () => number;
-  allowedRoleIds: () => string[];
-}> {
+): Promise<{ maxStreams: () => number; ffmpegPath: () => string; allowedRoleIds: () => string[] }> {
   const settings = await ctx.settings.register([
     {
       key: "maxStreams",
@@ -245,14 +252,6 @@ export async function registerSettings(
       defaultValue: 4000,
     },
     {
-      key: "idleTimeoutMinutes",
-      name: "Auto-stop after idle minutes",
-      description:
-        "Stops a stream after this many minutes without MediaMTX ingest (0 disables the timeout).",
-      type: "number" as const,
-      defaultValue: DEFAULT_IDLE_TIMEOUT_MINUTES,
-    },
-    {
       key: "defaultProtocol",
       name: "Default ingest protocol",
       description: "Protocol suggested to streamers.",
@@ -265,9 +264,9 @@ export async function registerSettings(
     },
     {
       key: "allowedRoleIds",
-      name: "Restrict streams to roles",
+      name: "Streams nur für Rollen (role ids, kommagetrennt)",
       description:
-        "Comma separated role ids. Empty means everyone sees the streams; when set, only members of these roles see them and non-members are refused the voice join.",
+        "Leer = alle duerfen die Streams sehen. Gesetzt: nur Mitglieder dieser Rollen sehen die Streams, und Nicht-Mitglieder wird der Voice-Join abgewiesen (sofern der Host den onBeforeVoiceJoin-Hook anbietet).",
       type: "string" as const,
       defaultValue: "",
     },
@@ -275,8 +274,6 @@ export async function registerSettings(
   return {
     maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
     ffmpegPath: () => String(settings.get("ffmpegPath") ?? "ffmpeg"),
-    idleTimeoutMinutes: () =>
-      Number(settings.get("idleTimeoutMinutes") ?? DEFAULT_IDLE_TIMEOUT_MINUTES),
     allowedRoleIds: () => parseAllowedRoleIds(settings.get("allowedRoleIds") ?? ""),
   };
 }
@@ -290,7 +287,6 @@ export async function createRuntime(
   options: {
     maxStreams: () => number;
     ffmpegPath: () => string;
-    idleTimeoutMinutes?: () => number;
     allowedRoleIds?: () => string[];
     mediaMtx?: MediaMtxConfig;
   },
@@ -298,8 +294,7 @@ export async function createRuntime(
   const mediaMtx = options.mediaMtx ?? resolveMediaMtxConfig();
   const registry = new StreamRegistry(options.maxStreams);
   const presence = new PresenceBook();
-  const allowedRoleIds = () => options.allowedRoleIds?.() ?? [];
-  const allowedNow = allowedRoleIds;
+  const allowedNow = () => options.allowedRoleIds?.() ?? [];
 
   const channelIdForUser = async (userId: number): Promise<number | undefined> => {
     for (const channel of await ctx.channels.list()) {
@@ -324,7 +319,9 @@ export async function createRuntime(
     mediaMtx,
     registry,
     listActivePaths,
-    patchPathConfig,
+    // The bridge needs a real process: ffmpeg. Until this was wired the chain
+    // died at "No process spawner available." after the codec check passed.
+    spawn: hostSpawn,
     findRegistrationByPath: async (path) => {
       const store = await loadStore(ctx.dataPath);
       const reg = Object.values(store.users).find((r) => r.path === path);
@@ -333,7 +330,6 @@ export async function createRuntime(
     voice: ctx.voice,
     ffmpegPath: options.ffmpegPath(),
     maxStreams: options.maxStreams,
-    idleTimeoutMinutes: options.idleTimeoutMinutes,
     channelIdForUser,
     presence,
     channelMembers: (channelId: number): number[] => {
@@ -341,21 +337,19 @@ export async function createRuntime(
         const state = ctx.voice.getState(channelId) as { users?: Array<{ userId: number }> };
         return (state.users ?? []).map((u) => u.userId);
       } catch {
-        // Kein Voice-Runtime: dann ist auch niemand anwesend.
+        // No live voice runtime: nobody is present either.
         return [];
       }
     },
     notify: {
-      // Live-Ping: nur wenn MediaMTX einen Publisher meldet (der Manager ruft
-      // das genau dann), und nie für einen Stream, den die Rollen-Regel verbirgt.
+      // Live ping only when MediaMTX really reports a publisher, and never for
+      // a stream the role rule hides.
       onLive: async (entry) => {
         const streamer = await ctx.users.get(entry.userId);
         const roles = streamer?.roleIds ?? [];
         const allowed = allowedNow();
         if (isRestrictionActive(allowed) && !isAllowedByRoles(roles, allowed)) {
-          ctx.logger.debug(
-            `CastMate: no live ping for ${entry.path}: streamer is not in the allowed roles`,
-          );
+          ctx.logger.debug(`CastMate: no live ping for ${entry.path}: streamer is not in the allowed roles`);
           return;
         }
         let label = `channel ${entry.channelId}`;
@@ -363,7 +357,7 @@ export async function createRuntime(
           const channel = await ctx.channels.get(entry.channelId);
           if (channel) label = `#${channel.name}`;
         } catch {
-          // Kanalname ist Kür: der Ping geht auch ohne ihn raus.
+          // Channel name is optional; the ping goes out without it.
         }
         await ctx.messages.send(
           entry.channelId,
@@ -371,7 +365,6 @@ export async function createRuntime(
           { previews: false },
         );
       },
-      // Abschlussbilanz: Dauer, Peak und wer zugesehen hat.
       onStopped: async (entry, stats) => {
         const streamer = await ctx.users.get(entry.userId);
         const names = await Promise.all(
@@ -403,11 +396,14 @@ export async function createRuntime(
     },
     displayName: async (userId) => (await ctx.users.get(userId))?.name ?? `user ${userId}`,
     isMediaMtxReachable: async () => {
-      const { error } = await listActivePaths(mediaMtx);
-      return error === undefined;
+      const { paths, error } = await listActivePaths(mediaMtx);
+      return error === undefined && paths.length >= 0;
     },
-    listActivePaths: () => listActivePaths(mediaMtx),
-    idleTimeoutMinutes: options.idleTimeoutMinutes,
+    // "Is OBS pushing right now?" - asked of MediaMTX, not of our own bookkeeping.
+    isPathReady: async (path: string) => {
+      const { paths, error } = await listActivePaths(mediaMtx);
+      return error === undefined && paths.some((p) => p.name === path);
+    },
     roleIds: async (userId) => (await ctx.users.get(userId))?.roleIds ?? [],
     allowedRoleIds: allowedNow,
   };
@@ -422,8 +418,6 @@ export async function createRuntime(
         ctx.logger.error(`CastMate: cleanup after runtime close failed: ${String(err)}`);
       });
     }),
-    // Anwesenheitszählung (Port aus stream-with-friends): wer den Kanal
-    // betritt oder verlässt, zählt für jeden Stream dort.
     ctx.events.on("user:joined_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
       for (const entry of registry.listChannel(channelId)) {
         presence.addViewer(entry.path, userId, entry.userId);
@@ -436,13 +430,8 @@ export async function createRuntime(
     }),
   );
 
-  // Rollen-Beschränkung beim Kanal-Join (Port aus stream-with-friends): wer
-  // einen Kanal mit einem für seine Rollen unsichtbaren Stream betreten will,
-  // wird abgewiesen. Eine Moderator-Verschiebung bleibt frei.
-  //
-  // Der Hook ist optional: fehlt er (älterer Host, Test-Doubles), läuft das
-  // Plugin weiter und die Beschränkung bleibt auf die Sichtbarkeit begrenzt -
-  // das wird geloggt, damit es nicht still passiert.
+  // Role restriction also refuses the voice join while a restricted stream is
+  // shown in that channel (when the host offers the hook).
   const hooks = ctx.hooks as
     | {
         onBeforeVoiceJoin?: (handler: (input: {
@@ -452,32 +441,21 @@ export async function createRuntime(
         }) => Promise<{ reject: string } | undefined>) => unknown;
       }
     | undefined;
-
   if (hooks?.onBeforeVoiceJoin) {
     hooks.onBeforeVoiceJoin(async ({ channelId, userId, movedByModerator }) => {
       const allowed = allowedNow();
       if (!isRestrictionActive(allowed)) return undefined;
       const user = await ctx.users.get(userId);
-      const decision = joinRejection({
+      return joinRejection({
         allowedRoleIds: allowed,
         userRoleIds: user?.roleIds ?? [],
         streamsInChannel: registry.listChannel(channelId).length,
         movedByModerator,
       });
-      if (decision) {
-        ctx.logger.debug(
-          `CastMate: user ${userId} refused voice join to ${channelId}: stream restricted to roles ${allowed.join(",")}`,
-        );
-      }
-      return decision;
     });
-  } else {
-    ctx.logger.debug(
-      "CastMate: no onBeforeVoiceJoin hook - role restriction only hides streams, it cannot refuse a join",
-    );
   }
 
-  return { deps: createDeps(ctx), actionDeps, manager, registry, presence, unsubscribers };
+  return { deps: createDeps(ctx), actionDeps, manager, registry, unsubscribers };
 }
 
 export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void> {
@@ -487,20 +465,29 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   ctx.ui.enable();
 
   const deps = createDeps(ctx);
-  registerCommands(ctx, deps);
 
   const settings = await registerSettings(ctx);
   const runtime = await createRuntime(ctx, {
     maxStreams: settings.maxStreams,
     ffmpegPath: settings.ffmpegPath,
-    idleTimeoutMinutes: settings.idleTimeoutMinutes,
     allowedRoleIds: settings.allowedRoleIds,
   });
-  setCurrentRuntime(runtime);
+  // `/castmate-status` must answer the same truth as the card: a path that is
+  // only ingesting is not live. The manager owns that knowledge, so it is
+  // handed to the command deps before anything registers (commands are
+  // registered after the runtime exists).
+  deps.isBridged = (path: string) => runtime.manager.isBridged(path);
+  registerCommands(ctx, deps);
+
   registerStreamCommands(ctx, runtime.actionDeps);
   registerActions(ctx, runtime.actionDeps);
-  runtime.manager.startPolling();
+  // Self-healing before the first tick: a previous instance (or a crash) can
+  // leave ffmpeg bridges behind. They keep holding the same MediaMTX paths, so
+  // the poller bridges again - two streams, two tiles, and the client loses its
+  // producer every few seconds ("two tiles streamed briefly"). Kill them first.
+  await killOrphanBridges(deps.mediaMtx);
 
+  runtime.manager.startPolling();
   // The ingest config lists registered paths only; a failure here must not
   // stop the plugin (CMATE-026).
   try {

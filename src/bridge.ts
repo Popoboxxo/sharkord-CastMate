@@ -14,6 +14,7 @@
  */
 
 import type { MediaMtxConfig } from "./types";
+import { buildReaderUrl } from "./codec-probe";
 
 /** MediaMtxConfig as the bridge needs it: the plugin also knows the API host. */
 export type BridgeMediaMtx = MediaMtxConfig & {
@@ -28,8 +29,15 @@ export interface RtpTargets {
   host: string;
   /** Port for the video track's RTP. */
   videoPort: number;
-  /** Port for the audio track's RTP. */
+  /**
+   * Port for the audio track's RTP. Same as `videoPort` in practice: one plain
+   * transport listens on one port and demultiplexes by SSRC.
+   */
   audioPort: number;
+  /** SSRC mediasoup expects for the video producer (ffmpeg must use it). */
+  videoSsrc?: number;
+  /** SSRC mediasoup expects for the audio producer. */
+  audioSsrc?: number;
   /** Payload type mediasoup announced for the video producer. */
   videoPayloadType: number;
   /** Payload type mediasoup announced for the audio producer. */
@@ -44,6 +52,14 @@ export interface BridgeOptions {
   ffmpegPath?: string;
   /** Read from RTSP (default) or pull through RTMP. */
   protocol?: "rtsp" | "rtmp";
+  /**
+   * Re-encode video with libx264 Baseline instead of copying it. Used when the
+   * publisher's H.264 profile does not match any codec the channel router
+   * offers (a declared mismatch makes browsers drop the track silently).
+   */
+  videoTranscode?: boolean;
+  /** Video bitrate for the transcode fallback; ignored in copy mode. */
+  videoBitrate?: string;
   /** SDP files ffmpeg writes; under ctx.dataPath. */
   sdpPath?: string;
 }
@@ -62,34 +78,56 @@ export interface BridgeOptions {
 export function buildFfmpegArgs(options: BridgeOptions): string[] {
   const { mediaMtx, path, targets } = options;
   const protocol = options.protocol ?? "rtsp";
-  const sourceHost = mediaMtx.apiHost ?? mediaMtx.publishHost;
-  const hostPort =
-    protocol === "rtsp"
-      ? `rtsp://${sourceHost}:${mediaMtx.rtspPort ?? 8554}/${path}`
-      : `rtmp://${sourceHost}:${mediaMtx.rtmpPort}/${path}`;
+  const hostPort = buildReaderUrl(mediaMtx, path, protocol);
+
+  const videoCodecArgs = options.videoTranscode
+    ? [
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-tune", "zerolatency",
+        "-profile:v", "baseline",
+        "-pix_fmt", "yuv420p",
+        "-b:v", options.videoBitrate ?? "4000k",
+        "-maxrate", options.videoBitrate ?? "4000k",
+        "-bufsize", "2M",
+        "-g", "50",
+      ]
+    : ["-c", "copy"];
 
   const args = [
     "-hide_banner",
     "-loglevel", "warning",
     "-nostdin",
-    "-rtsp_transport", "tcp",
+    // -rtsp_transport is an RTSP demuxer option; rtmp inputs reject it.
+    ...(protocol === "rtsp" ? ["-rtsp_transport", "tcp"] : []),
     "-i", hostPort,
-    "-c", "copy",
+    ...videoCodecArgs,
     "-an",
     "-f", "rtp",
     "-payload_type", String(targets.videoPayloadType),
+    "-ssrc", String(targets.videoSsrc ?? 22222222),
     `rtp://${targets.host}:${targets.videoPort}?pkt_size=1200`,
   ];
 
-  // Audio: opus is copied; if OBS sent AAC this fails loudly in the log
-  // instead of silently dropping the track.
+  // Audio: the channel router advertises opus, MediaMTX carries whatever OBS
+  // sent (AAC in practice). Copying it produced RTP labelled opus with AAC
+  // payloads - the video played, the sound was silence. So: transcode.
+  //
+  // Both streams go to the SAME port as the video: one plain transport with
+  // rtcpMux listens on a single RTP port and demultiplexes by SSRC. The old
+  // port+1 was a socket nobody read, and the -ssrc keeps ffmpeg from inventing
+  // an SSRC that mediasoup cannot map to the producer (that black-tile bug).
   args.push(
     "-map", "0:a:0",
-    "-c:a", "copy",
+    "-c:a", "libopus",
+    "-b:a", "96k",
+    "-ar", "48000",
+    "-ac", "2",
     "-vn",
     "-f", "rtp",
     "-payload_type", String(targets.audioPayloadType),
-    `rtp://${targets.host}:${targets.audioPort}?pkt_size=1200`,
+    "-ssrc", String(targets.audioSsrc ?? 11111111),
+    `rtp://${targets.host}:${targets.videoPort}?pkt_size=1200`,
   );
 
   return args;
