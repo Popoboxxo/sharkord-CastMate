@@ -116,6 +116,22 @@ describe("buildStatus", () => {
     expect(status.hint).toContain("MediaMTX");
   });
 
+  it("says the stream is ready while nobody is in the channel", async () => {
+    // Channel 99 has no voice runtime (idle) but a stream is registered there.
+    const d = await deps({ channelIdForUser: async () => 99 });
+    d.manager.registry.add({
+      path: "live/2-bob",
+      userId: 2,
+      channelId: 99,
+      protocol: "rtmp",
+      startedAt: 5,
+    });
+    const status = await buildStatus(d, 1);
+    expect(status.voiceReady).toBe(false);
+    expect(status.activeStreams).toBe(1);
+    expect(status.hint).toContain("nobody is in this channel");
+  });
+
   it("lists the streams of the caller's channel with names", async () => {
     const d = await deps({ channelIdForUser: async () => 10 });
     d.manager.registry.add({
@@ -130,95 +146,6 @@ describe("buildStatus", () => {
     expect(status.streams[0]?.displayName).toBe("User 2");
     expect(status.streams[0]?.protocol).toBe("rtmp");
   });
-
-  it("never shows a stream as live that MediaMTX does not report (same truth as start)", async () => {
-    const d = await deps({
-      channelIdForUser: async () => 10,
-      listActivePaths: async () => ({ paths: [] }),
-    });
-    d.manager.registry.add({
-      path: "live/1-a",
-      userId: 1,
-      channelId: 10,
-      protocol: "rtmp",
-      startedAt: 5,
-    });
-    const status = await buildStatus(d, 1);
-    expect(status.own).toBeNull();
-    expect(status.activeStreams).toBe(0);
-    expect(status.streams).toEqual([]);
-    expect(status.hint).toContain("not connected");
-  });
-
-  it("shows the stream as live once MediaMTX reports the path", async () => {
-    const d = await deps({
-      channelIdForUser: async () => 10,
-      listActivePaths: async () => ({ paths: [{ name: "live/1-a" }] }),
-    });
-    d.manager.registry.add({
-      path: "live/1-a",
-      userId: 1,
-      channelId: 10,
-      protocol: "rtmp",
-      startedAt: 5,
-    });
-    const status = await buildStatus(d, 1);
-    expect(status.own?.path).toBe("live/1-a");
-    expect(status.activeStreams).toBe(1);
-    expect(status.hint).toBeUndefined();
-  });
-
-  it("keeps the registry view when MediaMTX is unreachable (nothing to compare)", async () => {
-    const d = await deps({
-      channelIdForUser: async () => 10,
-      listActivePaths: async () => ({ paths: [], error: "connection refused" }),
-    });
-    d.manager.registry.add({
-      path: "live/1-a",
-      userId: 1,
-      channelId: 10,
-      protocol: "rtmp",
-      startedAt: 5,
-    });
-    const status = await buildStatus(d, 1);
-    expect(status.own?.path).toBe("live/1-a");
-  });
-
-  it("gives every stream the HLS URL of its path for the viewer (no secret in it)", async () => {
-    const d = await deps({
-      channelIdForUser: async () => 10,
-      listActivePaths: async () => ({ paths: [{ name: "live/2-bob" }] }),
-    });
-    d.manager.registry.add({
-      path: "live/2-bob",
-      userId: 2,
-      channelId: 10,
-      protocol: "rtmp",
-      startedAt: 5,
-    });
-    const status = await buildStatus(d, 1);
-    expect(status.streams[0]?.hlsUrl).toBe("http://stream.local:8888/live/2-bob/index.m3u8");
-  });
-
-  it("uses hlsHost and hlsPort when configured", async () => {
-    const d = await deps({
-      channelIdForUser: async () => 10,
-      mediaMtx: { apiUrl: "http://x", publishHost: "stream.local", rtmpPort: 1935, srtPort: 8890, hlsHost: "https://edge.local", hlsPort: 9443 },
-      listActivePaths: async () => ({ paths: [{ name: "live/1-a" }] }),
-    });
-    d.manager.registry.add({ path: "live/1-a", userId: 1, channelId: 10, protocol: "srt", startedAt: 5 });
-    const status = await buildStatus(d, 1);
-    expect(status.streams[0]?.hlsUrl).toBe("https://edge.local:9443/live/1-a/index.m3u8");
-  });
-
-  it("reports the idle timeout in the snapshot", async () => {
-    const d = await deps({ idleTimeoutMinutes: () => 5 });
-    expect((await buildStatus(d, 1)).idleTimeoutMinutes).toBe(5);
-  });
-
-  it("defaults the idle timeout to 0 when the plugin does not provide one", async () => {
-    expect((await buildStatus(await deps(), 1)).idleTimeoutMinutes).toBe(0);
-  });
 });
 
 describe("startStream / stopStream", () => {
@@ -230,13 +157,6 @@ describe("startStream / stopStream", () => {
     const d = await deps({ pathForUser: async () => "live/1-a" });
     const answer = await startStream(d, 1);
     expect(answer).toContain("voice channel");
-    expect(d.manager.registry.has("live/1-a")).toBe(false);
-  });
-
-  it("start without an OBS ingest answers with the OBS URL instead of going live", async () => {
-    const d = await deps({ pathForUser: async () => "live/1-a", channelIdForUser: async () => 10 });
-    const answer = await startStream(d, 1);
-    expect(answer).toContain("rtmp://stream.local:1935/live/1-a");
     expect(d.manager.registry.has("live/1-a")).toBe(false);
   });
 

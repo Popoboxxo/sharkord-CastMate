@@ -112,31 +112,28 @@ describe("resolveMediaMtxConfig", () => {
     expect(cfg.rtmpPort).toBe(11935);
     expect(cfg.apiUrl.startsWith("http")).toBe(true);
   });
-
-  it("defaults the HLS port to 8888 and accepts an override", () => {
-    expect(resolveMediaMtxConfig({}).hlsPort).toBe(8888);
-    expect(resolveMediaMtxConfig({ hlsPort: 9888 }).hlsPort).toBe(9888);
-    expect(resolveMediaMtxConfig({ hlsHost: "edge.local" }).hlsHost).toBe("edge.local");
-  });
 });
 
 describe("listActivePaths (S2 polling source)", () => {
   const config = { apiUrl: "http://fake:9997", publishHost: "x", rtmpPort: 1935, srtPort: 8890 };
 
-  it("returns only ready paths whose source is a publisher", async () => {
+  it("returns ready paths whether the source is a string or an object", async () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       Response.json({
         items: [
           { name: "live/1-a", ready: true, source: "publisher" },
-          { name: "live/2-b", ready: true, source: null },
-          { name: "live/3-c", ready: false, source: "publisher" },
+          // MediaMTX 1.x shape: the old string comparison missed this one, so a
+          // running OBS ingest looked like "nothing is publishing".
+          { name: "live/2-b", ready: true, source: { type: "rtmpConn", id: "e3342370" } },
+          { name: "live/3-c", ready: true, source: null },
+          { name: "live/4-d", ready: false, source: { type: "rtmpConn", id: "x" } },
         ],
       })) as unknown as typeof fetch;
     try {
       const { paths, error } = await listActivePaths(config);
       expect(error).toBeUndefined();
-      expect(paths.map((p) => p.name)).toEqual(["live/1-a"]);
+      expect(paths.map((p) => p.name)).toEqual(["live/1-a", "live/2-b"]);
     } finally {
       globalThis.fetch = realFetch;
     }

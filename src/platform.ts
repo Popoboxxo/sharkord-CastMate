@@ -9,7 +9,6 @@
  */
 
 import type { MediaMtxConfig, MediaMtxPath, MediaMtxPathsResponse, MediaMtxProbe } from "./types";
-import { DEFAULT_HLS_PORT } from "./viewer";
 
 const PROBE_TIMEOUT_MS = 3000;
 
@@ -23,8 +22,6 @@ export function resolveMediaMtxConfig(overrides: Partial<MediaMtxConfig> = {}): 
     publishHost: overrides.publishHost ?? env?.MEDIAMTX_PUBLISH_HOST ?? "127.0.0.1",
     rtmpPort: overrides.rtmpPort ?? Number(env?.MEDIAMTX_RTMP_PORT ?? 1935),
     srtPort: overrides.srtPort ?? Number(env?.MEDIAMTX_SRT_PORT ?? 8890),
-    hlsPort: overrides.hlsPort ?? Number(env?.MEDIAMTX_HLS_PORT ?? DEFAULT_HLS_PORT),
-    hlsHost: overrides.hlsHost ?? env?.MEDIAMTX_HLS_HOST,
   };
 }
 
@@ -127,11 +124,27 @@ export async function listActivePaths(
 ): Promise<{ paths: MediaMtxPath[]; error?: string }> {
   try {
     const response = (await apiGet(config, "/v3/paths/list")) as MediaMtxPathsResponse;
-    const paths = (response.items ?? []).filter((p) => p.ready === true && p.source === "publisher");
+    const paths = (response.items ?? []).filter(
+      (p) => p.ready === true && hasSource(p.source),
+    );
     return { paths };
   } catch (err) {
     return { paths: [], error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/**
+ * True when the path reports a source at all.
+ *
+ * `ready === true` already means "a source is available" (MediaMTX docs), so
+ * this only guards against a half-filled answer. It deliberately does **not**
+ * compare against the literal "publisher": 1.x sends `{type:"rtmpConn",…}`,
+ * and the old string comparison turned a running ingest into "nothing here".
+ */
+function hasSource(source: MediaMtxPath["source"]): boolean {
+  if (source === null || source === undefined) return false;
+  if (typeof source === "string") return source.length > 0;
+  return typeof source.type === "string" && source.type.length > 0;
 }
 
 /**

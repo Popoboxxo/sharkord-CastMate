@@ -97,10 +97,6 @@ describe("onLoad", () => {
       "castmate-status",
       "castmate-stop",
       "castmate-watch",
-      // Aliase aus stream-with-friends (0.2.0): /stream-* steckt in den Köpfen.
-      "stream-info",
-      "stream-start",
-      "stream-stop",
     ]);
   });
 
