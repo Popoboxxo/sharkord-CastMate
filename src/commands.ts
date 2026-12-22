@@ -12,6 +12,9 @@
  */
 
 import { getRegistration, issueSecret, revokeAll, revokeOwnSecret, revokeUser } from "./registration";
+import { streamKeyWithAuth } from "./auth";
+import { probeFfmpeg } from "./ffmpeg-install";
+import { getStreamLog } from "./stream-log";
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
 import { probeMediaMtx } from "./platform";
 import type { MediaMtxConfig, MediaMtxProbe } from "./types";
@@ -34,6 +37,12 @@ export interface HandlerDeps {
    * of claiming a live stream it cannot verify.
    */
   isBridged?: (path: string) => boolean;
+  /** Called after a new secret was issued: stop the bridge and kick the publisher. */
+  onSecretRotated?: (userId: number, path: string) => Promise<void>;
+  /** ffmpeg lookup for /castmate-ffmpeg. */
+  ffmpegPath?: () => string;
+  /** Ensures a usable ffmpeg (installs the pinned build when missing). */
+  ensureFfmpeg?: () => Promise<{ ok: true; path: string } | { ok: false; message: string }>;
 }
 
 /** castmate-me: path + secret existence, never the secret itself. */
@@ -50,6 +59,7 @@ export async function handleMe(deps: HandlerDeps, userId: number): Promise<strin
     `Secret: ${reg.secretHash ? "set (regenerate to see a new one)" : "none (revoked - run /castmate-regenerate)"}`,
     `OBS RTMP server: ${rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, reg.path)}`,
     `OBS SRT URL: ${srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, reg.path)}`,
+    `OBS stream key: ${reg.path.split("/").pop() ?? reg.path}?user=...&pass=... (auth parameters - shown once by /castmate-regenerate)`,
   ].join("\n");
 }
 
@@ -64,13 +74,24 @@ export async function handleRegenerate(deps: HandlerDeps, userId: number): Promi
     displayName: () => deps.displayName(userId),
     now: deps.now,
   });
+  // The old stream key must stop working before a new one is handed out:
+  // stop the local bridge and drop the publisher still holding a session.
+  try {
+    await deps.onSecretRotated?.(userId, registration.path);
+  } catch {
+    // A failed kick must not hide the fresh credentials.
+  }
+  const slug = registration.path.split("/").pop() ?? registration.path;
   return [
     `CastMate credentials for ${displayPath(registration.path)}`,
+    `OBS server: rtmp://${deps.mediaMtx.publishHost}:${deps.mediaMtx.rtmpPort}/live`,
+    `OBS stream key: ${streamKeyWithAuth(slug, registration.path, secret)}`,
     `RTMP publish: ${rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, registration.path)}`,
     `SRT publish:  ${srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, registration.path)}`,
     `Secret: ${secret}`,
     "",
     "Store it now - it is shown only this once and cannot be recovered.",
+    "Regenerating invalidates the previous stream key and disconnects an active publisher.",
   ].join("\n");
 }
 
@@ -149,4 +170,30 @@ export async function handleRevokeUser(
   return removed
     ? `CastMate: registration of user ${targetUserId} revoked.`
     : `CastMate: user ${targetUserId} had no registration.`;
+}
+
+/** castmate-log: the caller's recent stream events (start, stop, errors). */
+export async function handleLog(userId: number): Promise<string> {
+  const entries = getStreamLog(userId);
+  if (entries.length === 0) return "CastMate: no stream events yet.";
+  const lines = entries.slice(0, 15).map((entry) => {
+    const time = new Date(entry.at).toISOString().slice(11, 19);
+    const suffix = entry.count > 1 ? ` (x${entry.count})` : "";
+    return `${time} ${entry.isError ? "ERROR" : "INFO"} ${entry.message}${suffix}`;
+  });
+  return ["CastMate stream log (newest first):", ...lines].join("\n");
+}
+
+/** castmate-ffmpeg: check ffmpeg; install the pinned static build when missing. */
+export async function handleFfmpeg(deps: HandlerDeps): Promise<string> {
+  const bin = deps.ffmpegPath?.() ?? "ffmpeg";
+  const probe = probeFfmpeg(bin);
+  if (probe.ok) return `ffmpeg available: ${bin}\n${probe.version}`;
+  if (!deps.ensureFfmpeg) return probe.message;
+  const result = await deps.ensureFfmpeg();
+  if (!result.ok) return `ffmpeg install failed: ${result.message}`;
+  const after = probeFfmpeg(result.path);
+  return after.ok
+    ? `ffmpeg installed: ${result.path}\n${after.version}`
+    : `ffmpeg installed at ${result.path} (version check failed)`;
 }

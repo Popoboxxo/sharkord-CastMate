@@ -176,3 +176,36 @@ export async function patchPathConfig(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/**
+ * Drops active publisher connections on a path (RTMP/SRT/RTSP/WebRTC).
+ * Used when a secret is rotated: the old URL has to stop working immediately,
+ * not only for new connections. Best-effort: unavailable endpoints are skipped.
+ */
+export async function kickActiveConnections(
+  config: MediaMtxConfig,
+  path: string,
+): Promise<{ kicked: number; error?: string }> {
+  const base = config.apiUrl.replace(/\/$/, "");
+  const wanted = path.replace(/^\/+/, "");
+  let kicked = 0;
+  for (const kind of ["rtmpconns", "srtconns", "rtspconns", "webrtcsessions"]) {
+    try {
+      const res = await fetch(`${base}/v3/${kind}/list`, { headers: authHeaders(config) });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { items?: Array<{ id?: string; path?: string }> };
+      for (const item of data.items ?? []) {
+        const itemPath = String(item.path ?? "").replace(/^\/+/, "");
+        if (itemPath !== wanted || !item.id) continue;
+        const kick = await fetch(`${base}/v3/${kind}/kick/${encodeURIComponent(item.id)}`, {
+          method: "POST",
+          headers: authHeaders(config),
+        });
+        if (kick.ok) kicked++;
+      }
+    } catch {
+      // endpoint missing on this MediaMTX version: nothing to kick here
+    }
+  }
+  return { kicked };
+}

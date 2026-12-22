@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.8
+
+### Added
+
+- **Stream log per user** (last 50 entries, repeat-counted): start, stop,
+  cooldown and error reasons. Shown on the card (last 3) and via
+  `/castmate-log` — the streaming app only shows a generic connection error.
+- **Bitrate ceiling** (`maxBitrateKbps`, 0 = off): samples the producers every
+  5 s, stops a stream that stays above the limit for 3 checks (~15 s), blocks
+  the streamer for 60 s with the reason.
+- **Lifecycle settings**: `stopOnLeave` (end the stream when its owner leaves
+  voice) and `followChannelSwitch` (move a stream with its streamer into the
+  new voice channel — ingest untouched, bridge rebuilt). With follow on, a
+  channel switch's leave+join is debounced by 5 s. `user:kicked`, `user:banned`
+  and `user:deleted` stop streams too.
+- **Share Screen permission check**: starting/watching a stream (manual or
+  auto) requires `SHARE_SCREEN` globally and in the target channel.
+- **ffmpeg self-provisioning**: `autoInstallFfmpeg` (default on) installs a
+  pinned static build (release b6.1.1, sha256 + byte length verified, atomic
+  temp + rename, 0755) into the plugin data directory when no usable ffmpeg
+  is found; matching ffprobe installed alongside for the codec probe.
+  `ffmpegTimeoutMin` (1–60, default 10) bounds each download; download runs in
+  the background and the manager picks up the new binary without a reload.
+  `/castmate-ffmpeg` (MANAGE_PLUGINS) probes and triggers installation.
+- **Publish auth hook** (`POST /plugins/sharkord-castmate/mediamtx-auth`):
+  verifies `publish` requests against the stored secret hash (timing-safe);
+  read/playback/API stay open. `/castmate-regenerate` now returns the OBS
+  server + stream key including `?user=<path>&pass=<secret>`, stops the local
+  bridge and kicks active publisher connections for that path (MediaMTX API).
+  MediaMTX config example:
+  `authMethod: http`, `authHTTPAddress: http://sharkord:4991/plugins/sharkord-castmate/mediamtx-auth`,
+  `authHTTPExclude: [{action: api}, {action: metrics}, {action: pprof}]`.
+
+### Changed
+
+- `ffmpegPath` default is empty: empty resolves to plugin data directory, then
+  PATH (an explicit path is used as given).
+- Status snapshot carries `log`, `blocked` and `maxBitrateKbps`.
+
 ## 0.3.7
 
 - **Quality choice** (`/castmate-quality [hoch|mittel|niedrig]`): per-user preset

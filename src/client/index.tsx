@@ -53,6 +53,9 @@ export interface StatusSnapshot {
   /** See StatusSnapshot.voiceReady: channel joined but runtime idle. */
   voiceReady?: boolean;
   publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
+  log?: Array<{ at: number; message: string; isError: boolean; count: number }>;
+  blocked?: string;
+  maxBitrateKbps?: number;
   quality?: {
     preset: string;
     width: number;
@@ -258,6 +261,21 @@ export function CastMateCard() {
         <p style={{ margin: "0 0 8px 0", fontSize: tokens.fontSm, color: tokens.textMuted }}>
           {status.hint}
         </p>
+      )}
+      {status.blocked && (
+        <p style={{ margin: "0 0 8px 0", fontSize: tokens.fontSm, color: tokens.accent }}>
+          {status.blocked}
+        </p>
+      )}
+      {status.log && status.log.length > 0 && (
+        <div style={{ marginBottom: "8px", fontSize: tokens.fontSm, color: tokens.textMuted }}>
+          {status.log.slice(0, 3).map((entry, index) => (
+            <div key={index} style={{ opacity: entry.isError ? 1 : 0.8, color: entry.isError ? tokens.accent : tokens.textMuted }}>
+              {entry.message}
+              {entry.count > 1 ? ` (x${entry.count})` : ""}
+            </div>
+          ))}
+        </div>
       )}
       <Button
         variant={live ? "danger" : "primary"}
