@@ -31,6 +31,7 @@ Sharkord plugin enabling authorized users to stream screen & audio via OBS (RTMP
 | `/castmate-regenerate` | yes | — | Creates/rotates your secret, shown exactly once |
 | `/castmate-revoke` | yes | — | Revokes your own secret, keeps the path |
 | `/castmate-status` | yes | — | MediaMTX reachability + your path |
+| `/castmate-quality [hoch\|mittel\|niedrig]` | yes | — | Show all quality presets or set yours (OBS resolution/fps/bitrate advice; shown on the card and in the status) |
 | `/castmate-revoke-user <userId>` | yes | MANAGE_PLUGINS | Revokes one user's registration |
 | `/castmate-revoke-all <confirm>` | no | MANAGE_PLUGINS | Revokes every registration |
 
