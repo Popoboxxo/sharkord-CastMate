@@ -110,6 +110,14 @@ export type CastMateCommands = {
     args: { preset?: string };
     response: string;
   };
+  "castmate-log": {
+    args: Record<string, never>;
+    response: string;
+  };
+  "castmate-ffmpeg": {
+    args: Record<string, never>;
+    response: string;
+  };
   "castmate-me": {
     args: Record<string, never>;
     response: string;
@@ -209,6 +217,12 @@ export interface StatusSnapshot {
   voiceReady: boolean;
   /** Settings the user can copy: the client never sees the secret. */
   publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
+  /** Recent stream events (newest first); the streaming app only shows a generic error. */
+  log?: Array<{ at: number; message: string; isError: boolean; count: number }>;
+  /** Set while the caller is in a cooldown after a server-enforced stop. */
+  blocked?: string;
+  /** Configured bitrate ceiling in kbps; 0 = no limit. */
+  maxBitrateKbps?: number;
   /** Caller's chosen capture preset + OBS advice values (Quality choice). */
   quality?: {
     preset: "hoch" | "mittel" | "niedrig";

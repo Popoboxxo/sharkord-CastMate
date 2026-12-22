@@ -34,7 +34,9 @@ import {
   resolveFfprobePath,
   type ProbedVideo,
 } from "./codec-probe";
+import { startBitrateWatch } from "./bitrate-watch";
 import type { PresenceBook, PresenceStats } from "./presence";
+import { blockStream } from "./stream-blocks";
 import { StreamRegistry } from "./stream-registry";
 import type { MediaMtxConfig, MediaMtxPath, StreamEntry } from "./types";
 
@@ -206,6 +208,12 @@ export interface StreamManagerDeps {
   presence?: PresenceBook;
   /** User ids currently in a voice channel (from the host's voice state). */
   channelMembers?: (channelId: number) => number[];
+  /** Stream log sink (last 50 entries per user, shown in the UI). */
+  logEvent?: (userId: number, message: string, isError?: boolean) => void;
+  /** Bitrate ceiling in kbps; 0 or missing = no limit. */
+  maxBitrateKbps?: () => number;
+  /** Whether a user may stream into a channel (Share Screen there). */
+  canStream?: (userId: number, channelId: number) => Promise<boolean>;
   /** Channel messages on real ingest events (live ping, stop summary). */
   notify?: {
     onLive?: (entry: StreamEntry) => void | Promise<void>;
@@ -252,6 +260,8 @@ export interface ProducerLike {
   kind: string;
   close: () => void;
   observer: { on: (event: "close", handler: () => void) => void };
+  /** mediasoup Producer.getStats(); optional for older mocks. */
+  getStats?: () => Promise<Array<{ bitrate?: number }>>;
 }
 
 /** Result of a start attempt: a message for the user, never a throw. */
@@ -266,6 +276,28 @@ interface RunningBridge {
   video?: ProducerLike;
   audio?: ProducerLike;
   stream?: { streamId: number; remove: () => void };
+  bitrate?: { stop: () => void };
+}
+
+function producerBitrateKbps(producer: ProducerLike | undefined): Promise<number> {
+  const getStats = producer?.getStats;
+  if (typeof getStats !== "function") return Promise.resolve(0);
+  return Promise.resolve()
+    .then(() => getStats.call(producer))
+    .then((stats) => stats.reduce((sum, stat) => sum + (Number(stat?.bitrate) || 0), 0) / 1000)
+    .catch(() => 0);
+}
+
+async function sampleRunningKbps(running: RunningBridge): Promise<number | undefined> {
+  const hasStats = [running.video, running.audio].some(
+    (producer) => typeof producer?.getStats === "function",
+  );
+  if (!hasStats) return undefined;
+  const [video, audio] = await Promise.all([
+    producerBitrateKbps(running.video),
+    producerBitrateKbps(running.audio),
+  ]);
+  return video + audio;
 }
 
 export class StreamManager {
@@ -301,6 +333,14 @@ export class StreamManager {
   }
 
   /** Logging goes through redactLog: no credential ever reaches the host log. */
+  private logEvent(userId: number, message: string, isError = false): void {
+    try {
+      this.deps.logEvent?.(userId, message, isError);
+    } catch {
+      // the log sink must never break a stream
+    }
+  }
+
   private info(message: string): void {
     this.deps.logger.log(redactLog(message));
   }
@@ -366,6 +406,16 @@ export class StreamManager {
         if (!registration) {
           this.debug(`CastMate: live path ${path.name} has no registration, ignored`);
           continue;
+        }
+        // The auto bridge is still a stream into a channel: the streamer needs
+        // Share Screen there, exactly like a manual start.
+        const autoChannel = await this.deps.channelIdForUser?.(registration.userId);
+        if (autoChannel !== undefined && this.deps.canStream) {
+          const allowed = await this.deps.canStream(registration.userId, autoChannel).catch(() => false);
+          if (!allowed) {
+            this.debug(`CastMate: poll skips ${path.name}: streamer lacks Share Screen in channel ${autoChannel}`);
+            continue;
+          }
         }
         await this.startForPath(path.name, registration.userId, "auto");
       }
@@ -451,6 +501,7 @@ export class StreamManager {
     try {
       const attached = await this.attachMedia(path, targetChannel, userId, running);
       if (!attached.ok) {
+        this.logEvent(userId, `Stream could not start: ${attached.message}`, true);
         await this.stopByPath(path, attached.message);
         return { ok: false, reason: "media", message: attached.message };
       }
@@ -467,6 +518,7 @@ export class StreamManager {
       this.info(
         `CastMate: ${trigger} stream started for ${path} in channel ${targetChannel} (stream ${stream.streamId})`,
       );
+      this.logEvent(userId, `Stream started in channel ${targetChannel}.`);
       // Presence count starts with the bridge; the streamer never counts.
       const present = this.deps.channelMembers?.(targetChannel) ?? [];
       this.deps.presence?.track(path, userId, present, startedAt);
@@ -609,8 +661,21 @@ export class StreamManager {
       // including 0. Leaving a dead bridge in the map kept isBridged() true.
       if (this.running.get(path) === running && this.deps.registry.has(path)) {
         this.error(`CastMate: ffmpeg for ${path} exited (code ${code})`);
+        this.logEvent(userId, `ffmpeg exited unexpectedly (code ${code}).`, true);
         void this.stopByPath(path, "ffmpeg exited");
       }
+    });
+    // Bitrate ceiling: sampled from the producers, never by re-encoding.
+    running.bitrate = startBitrateWatch({
+      maxKbps: () => this.deps.maxBitrateKbps?.() ?? 0,
+      sample: () => sampleRunningKbps(running),
+      onOverLimit: (kbps, max) => {
+        if (this.running.get(path) !== running) return;
+        const message = `Stream stopped: sending about ${kbps} kbps, the server limit is ${max} kbps. Lower your bitrate in your streaming app and try again in a minute.`;
+        blockStream(userId, message);
+        this.logEvent(userId, message, true);
+        void this.stopByPath(path, "bitrate limit");
+      },
     });
     return { ok: true };
   }
@@ -619,6 +684,7 @@ export class StreamManager {
   async stopByPath(path: string, reason = "requested"): Promise<boolean> {
     const running = this.running.get(path);
     this.running.delete(path);
+    running?.bitrate?.stop();
     const entry = this.deps.registry.remove(path);
     // Presence stats survive the cleanup: the stop summary is built from them.
     const presenceStats = this.deps.presence?.stats(path);
@@ -653,6 +719,8 @@ export class StreamManager {
     }
     this.info(`CastMate: stream stopped for ${path} (${reason})`);
     if (entry) {
+      const isError = reason === "ffmpeg exited" || reason === "bitrate limit";
+      this.logEvent(entry.userId, `Stream stopped: ${reason}.`, isError);
       const stats = presenceStats ?? {
         viewers: 0,
         peakViewers: 0,
@@ -668,11 +736,27 @@ export class StreamManager {
     return true;
   }
 
-  /** Stops the caller's own stream. */
-  async stopForUser(userId: number): Promise<boolean> {
+  /** Picks up a newly installed ffmpeg without a plugin reload. */
+  setFfmpegPath(bin: string): void {
+    this.deps.ffmpegPath = bin;
+  }
+
+  /** Stops the caller's own stream (reason is shown in the stream log). */
+  async stopForUser(userId: number, reason = "user stopped"): Promise<boolean> {
     const entry = this.deps.registry.ownerStream(userId);
     if (!entry) return false;
-    return this.stopByPath(entry.path, "user stopped");
+    return this.stopByPath(entry.path, reason);
+  }
+
+  /**
+   * Moves a running stream into another voice channel (streamer switched).
+   * The ingest stays untouched: only the bridge is torn down and rebuilt.
+   */
+  async moveToChannel(path: string, userId: number, channelId: number): Promise<StartResult> {
+    const entry = this.deps.registry.listAll().find((row) => row.path === path);
+    if (!entry) return { ok: false, reason: "unknown-path", message: "No stream is running for this path." };
+    await this.stopByPath(path, "channel switch");
+    return this.startForPath(path, userId, "manual", channelId);
   }
 
   /** voice:runtime_closed - everything in that channel goes down. */

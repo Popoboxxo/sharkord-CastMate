@@ -1,0 +1,149 @@
+import { describe, expect, it } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { startStream, type ActionDeps } from "../../src/actions";
+import { authQuery, authorizeMediamtx, streamKeyWithAuth } from "../../src/auth";
+import { startBitrateWatch } from "../../src/bitrate-watch";
+import { installFfmpeg } from "../../src/ffmpeg-install";
+import { issueSecret } from "../../src/registration";
+import { blockStream, getStreamBlock, resetStreamBlocks } from "../../src/stream-blocks";
+import { addStreamLog, clearStreamLog, getStreamLog, MAX_LOG_ENTRIES, resetStreamLogs } from "../../src/stream-log";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("stream log", () => {
+  it("dedupes consecutive identical messages and counts them", () => {
+    resetStreamLogs();
+    addStreamLog(1, "Stream started in channel 10.", false, 1000);
+    addStreamLog(1, "Stream started in channel 10.", false, 2000);
+    addStreamLog(1, "ffmpeg exited unexpectedly (code 255).", true, 3000);
+    const log = getStreamLog(1);
+    expect(log.length).toBe(2);
+    expect(log[0]).toMatchObject({ message: "ffmpeg exited unexpectedly (code 255).", isError: true, count: 1 });
+    expect(log[1]).toMatchObject({ message: "Stream started in channel 10.", count: 2, at: 2000 });
+    expect(getStreamLog(1)[0]).not.toBe(log[0]);
+    clearStreamLog(1);
+    expect(getStreamLog(1)).toEqual([]);
+  });
+
+  it("caps at MAX_LOG_ENTRIES", () => {
+    resetStreamLogs();
+    for (let i = 0; i < MAX_LOG_ENTRIES + 10; i++) addStreamLog(2, `event ${i}`, false, i);
+    expect(getStreamLog(2).length).toBe(MAX_LOG_ENTRIES);
+    expect(getStreamLog(2)[0].message).toBe(`event ${MAX_LOG_ENTRIES + 9}`);
+  });
+});
+
+describe("stream blocks", () => {
+  it("blocks for the window and expires afterwards", () => {
+    resetStreamBlocks();
+    blockStream(5, "bitrate too high", 60_000, 1000);
+    expect(getStreamBlock(5, 2000)).toBe("bitrate too high");
+    expect(getStreamBlock(5, 61_001)).toBeUndefined();
+  });
+});
+
+describe("bitrate watch", () => {
+  it("fires only after consecutive over-limit samples", async () => {
+    let kbps = 5000;
+    let calls = 0;
+    const watch = startBitrateWatch({
+      maxKbps: () => 2000,
+      sample: async () => kbps,
+      intervalMs: 5,
+      checksOver: 3,
+      onOverLimit: (value, max) => {
+        calls++;
+        expect(value).toBe(5000);
+        expect(max).toBe(2000);
+      },
+    });
+    await sleep(60);
+    watch.stop();
+    expect(calls).toBe(1);
+
+    let over = 0;
+    const watch2 = startBitrateWatch({
+      maxKbps: () => 0,
+      sample: async () => 9000,
+      intervalMs: 5,
+      checksOver: 2,
+      onOverLimit: () => over++,
+    });
+    await sleep(40);
+    watch2.stop();
+    expect(over).toBe(0);
+  });
+});
+
+describe("publish auth", () => {
+  it("accepts a valid secret and rejects other/unknown paths", async () => {
+    const dataPath = mkdtempSync(join(tmpdir(), "cmate-auth-"));
+    const { registration, secret } = await issueSecret({ dataPath, userId: 9, displayName: "Nine" });
+    expect((await authorizeMediamtx(dataPath, { action: "publish", path: registration.path, password: secret })).allow).toBe(true);
+    expect((await authorizeMediamtx(dataPath, { action: "publish", path: registration.path, password: "wrong" })).allow).toBe(false);
+    expect((await authorizeMediamtx(dataPath, { action: "publish", path: "live/unknown", password: secret })).allow).toBe(false);
+    expect((await authorizeMediamtx(dataPath, { action: "read", path: registration.path })).allow).toBe(true);
+    // password via RTMP query string (what OBS sends in the stream key)
+    const query = authQuery(registration.path, secret);
+    expect((await authorizeMediamtx(dataPath, { action: "publish", path: registration.path, query })).allow).toBe(true);
+    expect(streamKeyWithAuth("9-nine", registration.path, secret)).toBe(`9-nine${query}`);
+  });
+});
+
+describe("ffmpeg install", () => {
+  it("verifies sha256 and byte length before placing the binary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cmate-ff-"));
+    const script = Buffer.from("#!/bin/sh\necho fake-ffmpeg 1.0\nexit 0\n");
+    const gz = gzipSync(script);
+    const build = {
+      asset: "fake.gz",
+      gzSha256: createHash("sha256").update(gz).digest("hex"),
+      gzBytes: gz.length,
+      bytes: script.length,
+    };
+    const fetchImpl = (async () => new Response(gz)) as unknown as typeof fetch;
+    const ok = await installFfmpeg({ dataPath: dir, build, buildUrl: "https://example.test/fake.gz", fetchImpl });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      chmodSync(ok.path, 0o755);
+      expect(readFileSync(ok.path).equals(script)).toBe(true);
+    }
+
+    const dir2 = mkdtempSync(join(tmpdir(), "cmate-ff-"));
+    const bad = await installFfmpeg({
+      dataPath: dir2,
+      build: { ...build, gzSha256: "0".repeat(64) },
+      buildUrl: "https://example.test/fake.gz",
+      fetchImpl,
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.message).toContain("checksum");
+    expect(existsSync(join(dir2, "ffmpeg"))).toBe(false);
+  });
+});
+
+describe("startStream guards", () => {
+  const deps = (over: Partial<ActionDeps>): ActionDeps => ({
+    manager: {} as never,
+    mediaMtx: { apiUrl: "x", publishHost: "h", rtmpPort: 1935, srtPort: 8890 },
+    channelIdForUser: async () => 10,
+    pathForUser: async () => "live/1-a",
+    displayName: async () => "A",
+    isMediaMtxReachable: async () => true,
+    ...over,
+  });
+
+  it("returns the active cooldown instead of starting", async () => {
+    const reply = await startStream(deps({ blocked: () => "Stream stopped: limit 2000 kbps." }), 1);
+    expect(reply).toBe("Stream stopped: limit 2000 kbps.");
+  });
+
+  it("refuses without Share Screen permission in the channel", async () => {
+    const reply = await startStream(deps({ canShareScreen: async () => false }), 1);
+    expect(reply).toBe("You need the Share Screen permission in this voice channel to stream.");
+  });
+});

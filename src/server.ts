@@ -17,6 +17,8 @@
 import type { Permission, PluginContext, UnloadPluginContext } from "@sharkord/plugin-sdk";
 import { buildStatus, startStream, stopStream, type ActionDeps } from "./actions";
 import {
+  handleFfmpeg,
+  handleLog,
   handleMe,
   handleRegenerate,
   handleRevoke,
@@ -25,8 +27,12 @@ import {
   handleStatus,
   type HandlerDeps,
 } from "./commands";
+import { createMediamtxAuthHandler } from "./auth";
 import { writeIngestConfig } from "./ingest-config";
-import { resolveMediaMtxConfig } from "./platform";
+import { kickActiveConnections, resolveMediaMtxConfig } from "./platform";
+import { ffmpegBuildForHost, installFfmpeg, installFfprobe, probeFfmpeg, resolveFfmpegBin } from "./ffmpeg-install";
+import { addStreamLog, clearStreamLog, getStreamLog } from "./stream-log";
+import { getStreamBlock } from "./stream-blocks";
 import { PresenceBook } from "./presence";
 import { buildStartPing, buildStopSummary } from "./notify";
 import { getQuality, handleQuality } from "./quality";
@@ -169,6 +175,21 @@ export function registerCommands(ctx: PluginContext<CastMateContract>, deps: Han
   });
 
   ctx.commands.register({
+    name: "castmate-log",
+    description: "Show your recent CastMate stream events (start, stop, errors).",
+    ephemeral: true,
+    executes: async (invoker) => handleLog(invoker.userId),
+  });
+
+  ctx.commands.register({
+    name: "castmate-ffmpeg",
+    description: "Check ffmpeg; install the pinned static build into the plugin data directory when missing (admin).",
+    requires: MANAGE_PLUGINS,
+    ephemeral: true,
+    executes: async () => handleFfmpeg(deps),
+  });
+
+  ctx.commands.register({
     name: "castmate-revoke-user",
     description: "Revoke one user's CastMate registration (admin).",
     args: [{ name: "userId", description: "Sharkord user id", type: "number", required: true }],
@@ -242,9 +263,20 @@ export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps
 }
 
 /** The settings every S2 deployment reads (CMATE-015/049). */
+export interface CastMateSettings {
+  maxStreams: () => number;
+  ffmpegPath: () => string;
+  allowedRoleIds: () => string[];
+  maxBitrateKbps: () => number;
+  stopOnLeave: () => boolean;
+  followChannelSwitch: () => boolean;
+  autoInstallFfmpeg: () => boolean;
+  ffmpegTimeoutMin: () => number;
+}
+
 export async function registerSettings(
   ctx: PluginContext<CastMateContract>,
-): Promise<{ maxStreams: () => number; ffmpegPath: () => string; allowedRoleIds: () => string[] }> {
+): Promise<CastMateSettings> {
   const settings = await ctx.settings.register([
     {
       key: "maxStreams",
@@ -256,9 +288,47 @@ export async function registerSettings(
     {
       key: "ffmpegPath",
       name: "ffmpeg binary",
-      description: "Path to ffmpeg used for the -c copy bridge.",
+      description: "Path to ffmpeg; empty = plugin data directory, then PATH.",
       type: "string" as const,
-      defaultValue: "ffmpeg",
+      defaultValue: "",
+    },
+    {
+      key: "autoInstallFfmpeg",
+      name: "Auto-install ffmpeg",
+      description:
+        "When no usable ffmpeg is found, download a pinned static build (sha256-checked) into the plugin data directory. Background; the first stream waits for it.",
+      type: "boolean" as const,
+      defaultValue: true,
+    },
+    {
+      key: "ffmpegTimeoutMin",
+      name: "ffmpeg download timeout (minutes)",
+      description: "Longest wait per download attempt. Values outside 1-60 fall back to 10.",
+      type: "number" as const,
+      defaultValue: 10,
+    },
+    {
+      key: "maxBitrateKbps",
+      name: "Max stream bitrate (kbps)",
+      description:
+        "0 = no limit. A stream that stays above the limit for about 15 seconds is stopped and the streamer is blocked for one minute.",
+      type: "number" as const,
+      defaultValue: 0,
+    },
+    {
+      key: "stopOnLeave",
+      name: "Stop stream when the streamer leaves voice",
+      description: "End a stream when its owner leaves the voice channel.",
+      type: "boolean" as const,
+      defaultValue: true,
+    },
+    {
+      key: "followChannelSwitch",
+      name: "Move stream with its streamer",
+      description:
+        "When the streamer switches voice channels, the stream moves along instead of ending.",
+      type: "boolean" as const,
+      defaultValue: true,
     },
     {
       key: "pollIntervalMs",
@@ -287,10 +357,20 @@ export async function registerSettings(
       defaultValue: "",
     },
   ]);
+  const rawTimeout = Number(settings.get("ffmpegTimeoutMin") ?? 10);
+  const timeoutMinutes = Number.isFinite(rawTimeout) && rawTimeout >= 1 && rawTimeout <= 60 ? Math.floor(rawTimeout) : 10;
   return {
     maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
-    ffmpegPath: () => String(settings.get("ffmpegPath") ?? "ffmpeg"),
+    ffmpegPath: () => resolveFfmpegBin(String(settings.get("ffmpegPath") ?? ""), ctx.dataPath),
     allowedRoleIds: () => parseAllowedRoleIds(settings.get("allowedRoleIds") ?? ""),
+    maxBitrateKbps: () => {
+      const raw = Number(settings.get("maxBitrateKbps") ?? 0);
+      return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    },
+    stopOnLeave: () => Boolean(settings.get("stopOnLeave") ?? true),
+    followChannelSwitch: () => Boolean(settings.get("followChannelSwitch") ?? true),
+    autoInstallFfmpeg: () => Boolean(settings.get("autoInstallFfmpeg") ?? true),
+    ffmpegTimeoutMin: () => timeoutMinutes,
   };
 }
 
@@ -304,6 +384,9 @@ export async function createRuntime(
     maxStreams: () => number;
     ffmpegPath: () => string;
     allowedRoleIds?: () => string[];
+    maxBitrateKbps?: () => number;
+    stopOnLeave?: () => boolean;
+    followChannelSwitch?: () => boolean;
     mediaMtx?: MediaMtxConfig;
   },
 ): Promise<CastMateRuntime> {
@@ -311,6 +394,40 @@ export async function createRuntime(
   const registry = new StreamRegistry(options.maxStreams);
   const presence = new PresenceBook();
   const allowedNow = () => options.allowedRoleIds?.() ?? [];
+  const stopOnLeave = () => options.stopOnLeave?.() ?? true;
+  const followSwitch = () => options.followChannelSwitch?.() ?? true;
+  const leaveTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+  // Streaming into a channel is a Share Screen: ask the host's permission
+  // system (global + channel override) instead of deciding from roles.
+  const canShareScreen = async (userId: number, channelId: number): Promise<boolean> => {
+    const perms = (ctx as unknown as {
+      permissions?: {
+        userCan?: (userId: number, permission: unknown) => Promise<boolean>;
+        userCanInChannel?: (userId: number, channelId: number, permission: unknown) => Promise<boolean>;
+      };
+    }).permissions;
+    if (!perms?.userCan) return true;
+    try {
+      if (!(await perms.userCan(userId, "SHARE_SCREEN"))) return false;
+      if (typeof perms.userCanInChannel === "function") {
+        return await perms.userCanInChannel(userId, channelId, "SHARE_SCREEN");
+      }
+      return true;
+    } catch (err) {
+      ctx.logger.debug(`CastMate: permission check failed: ${String(err)}`);
+      return true;
+    }
+  };
+
+  // Publish auth hook: the ingest sidecar asks here before accepting a publish.
+  const httpApi = (ctx as unknown as {
+    http?: { post?: (path: string, handler: (req: unknown, res: unknown) => void | Promise<void>) => void };
+  }).http;
+  httpApi?.post?.(
+    "/mediamtx-auth",
+    createMediamtxAuthHandler(ctx.dataPath, (message) => ctx.logger.log(`CastMate: ${message}`)) as never,
+  );
 
   const channelIdForUser = async (userId: number): Promise<number | undefined> => {
     for (const channel of await ctx.channels.list()) {
@@ -348,6 +465,9 @@ export async function createRuntime(
     maxStreams: options.maxStreams,
     channelIdForUser,
     presence,
+    logEvent: (userId, message, isError) => addStreamLog(userId, message, isError),
+    maxBitrateKbps: options.maxBitrateKbps,
+    canStream: canShareScreen,
     channelMembers: (channelId: number): number[] => {
       try {
         const state = ctx.voice.getState(channelId) as { users?: Array<{ userId: number }> };
@@ -423,6 +543,10 @@ export async function createRuntime(
     roleIds: async (userId) => (await ctx.users.get(userId))?.roleIds ?? [],
     allowedRoleIds: allowedNow,
     quality: (userId) => getQuality(ctx.dataPath, userId),
+    log: (userId) => getStreamLog(userId),
+    blocked: (userId) => getStreamBlock(userId),
+    maxBitrateKbps: options.maxBitrateKbps,
+    canShareScreen,
   };
 
   const unsubscribers: Array<() => void> = [];
@@ -439,11 +563,57 @@ export async function createRuntime(
       for (const entry of registry.listChannel(channelId)) {
         presence.addViewer(entry.path, userId, entry.userId);
       }
+      // A switch arrives as leave + join: cancel the pending stop.
+      const pending = leaveTimers.get(userId);
+      if (pending) {
+        clearTimeout(pending);
+        leaveTimers.delete(userId);
+      }
+      const own = registry.ownerStream(userId);
+      if (!own || own.channelId === channelId) return;
+      if (!followSwitch()) return;
+      void (async () => {
+        const allowed = await canShareScreen(userId, channelId).catch(() => false);
+        if (!allowed) {
+          addStreamLog(userId, "Stream ended: you cannot stream in the voice channel you moved to.", true);
+          await manager.stopByPath(own.path, "channel switch");
+          return;
+        }
+        const moved = await manager.moveToChannel(own.path, userId, channelId);
+        if (!moved.ok) addStreamLog(userId, `Stream could not move: ${moved.message}`, true);
+      })();
     }),
     ctx.events.on("user:left_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
       for (const entry of registry.listChannel(channelId)) {
         presence.removeViewer(entry.path, userId);
       }
+      const own = registry.ownerStream(userId);
+      if (!own || own.channelId !== channelId) return;
+      if (!stopOnLeave()) return;
+      if (followSwitch()) {
+        // Grace window: a channel switch looks like leave + join.
+        const timer = setTimeout(() => {
+          leaveTimers.delete(userId);
+          const current = registry.ownerStream(userId);
+          if (current && current.channelId === channelId) {
+            void manager.stopByPath(current.path, "streamer left voice");
+          }
+        }, 5000);
+        (timer as { unref?: () => void }).unref?.();
+        leaveTimers.set(userId, timer);
+        return;
+      }
+      void manager.stopByPath(own.path, "streamer left voice");
+    }),
+    ctx.events.on("user:kicked", ({ userId }: { userId: number }) => {
+      void manager.stopForUser(userId, "streamer left");
+    }),
+    ctx.events.on("user:banned", ({ userId }: { userId: number }) => {
+      void manager.stopForUser(userId, "streamer left");
+    }),
+    ctx.events.on("user:deleted", ({ userId }: { userId: number }) => {
+      void manager.stopForUser(userId, "streamer deleted");
+      clearStreamLog(userId);
     }),
   );
 
@@ -488,16 +658,52 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
     maxStreams: settings.maxStreams,
     ffmpegPath: settings.ffmpegPath,
     allowedRoleIds: settings.allowedRoleIds,
+    maxBitrateKbps: settings.maxBitrateKbps,
+    stopOnLeave: settings.stopOnLeave,
+    followChannelSwitch: settings.followChannelSwitch,
   });
   // `/castmate-status` must answer the same truth as the card: a path that is
   // only ingesting is not live. The manager owns that knowledge, so it is
   // handed to the command deps before anything registers (commands are
   // registered after the runtime exists).
   deps.isBridged = (path: string) => runtime.manager.isBridged(path);
+  deps.ffmpegPath = () => settings.ffmpegPath();
+  deps.onSecretRotated = async (_userId, path) => {
+    await runtime.manager.stopByPath(path, "secret rotated");
+    const result = await kickActiveConnections(deps.mediaMtx, path).catch(() => ({ kicked: 0 }));
+    if (result.kicked > 0) {
+      ctx.logger.log(`CastMate: dropped ${result.kicked} active publisher(s) after secret rotation`);
+    }
+  };
+  deps.ensureFfmpeg = async () => {
+    const result = await installFfmpeg({
+      dataPath: ctx.dataPath,
+      timeoutMs: settings.ffmpegTimeoutMin() * 60_000,
+      onLog: (message) => ctx.logger.log(`CastMate: ${message}`),
+    });
+    if (result.ok) {
+      runtime.manager.setFfmpegPath(result.path);
+      const probe = await installFfprobe({
+        dataPath: ctx.dataPath,
+        timeoutMs: settings.ffmpegTimeoutMin() * 60_000,
+        onLog: (message) => ctx.logger.log(`CastMate: ${message}`),
+      }).catch(() => ({ ok: false as const, message: "ffprobe install failed" }));
+      if (!probe.ok) ctx.logger.error(`CastMate: ${probe.message}`);
+    }
+    return result;
+  };
   registerCommands(ctx, deps);
 
   registerStreamCommands(ctx, runtime.actionDeps);
   registerActions(ctx, runtime.actionDeps);
+  // Provision ffmpeg in the background when none is usable: the first stream
+  // must not fail just because the image ships without it.
+  if (settings.autoInstallFfmpeg() && ffmpegBuildForHost() && !probeFfmpeg(settings.ffmpegPath()).ok) {
+    void deps.ensureFfmpeg().then((result) => {
+      if (result.ok) ctx.logger.log("CastMate: ffmpeg installed into the plugin data directory");
+      else ctx.logger.error(`CastMate: ffmpeg install failed: ${result.message}`);
+    });
+  }
   // Self-healing before the first tick: a previous instance (or a crash) can
   // leave ffmpeg bridges behind. They keep holding the same MediaMTX paths, so
   // the poller bridges again - two streams, two tiles, and the client loses its

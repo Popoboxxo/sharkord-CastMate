@@ -52,6 +52,14 @@ export interface ActionDeps {
   allowedRoleIds?: () => string[];
   /** Caller's quality preset (castmate-quality), undefined = default. */
   quality?: (userId: number) => Promise<string | undefined>;
+  /** Caller's stream log (newest first). */
+  log?: (userId: number) => Array<{ at: number; message: string; isError: boolean; count: number }>;
+  /** Active cooldown reason for the caller, if any. */
+  blocked?: (userId: number) => string | undefined;
+  /** Bitrate ceiling in kbps; 0 = no limit. */
+  maxBitrateKbps?: () => number;
+  /** Share Screen permission check (server + channel) for streaming. */
+  canShareScreen?: (userId: number, channelId: number) => Promise<boolean>;
 }
 
 /** Public HLS base for the viewer: hlsHost over publishHost, default 8888. */
@@ -177,6 +185,10 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
       hlsUrl: hlsUrlFor(deps.mediaMtx, path),
     };
   }
+  snapshot.log = deps.log?.(userId) ?? [];
+  snapshot.blocked = deps.blocked?.(userId);
+  snapshot.maxBitrateKbps = deps.maxBitrateKbps?.() ?? 0;
+
   // Quality choice: always visible, with the OBS values behind the preset.
   {
     const stored = deps.quality ? await deps.quality(userId).catch(() => undefined) : undefined;
@@ -205,11 +217,19 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
 
 /** start action / castmate-watch: bridges the caller's path into their channel. */
 export async function startStream(deps: ActionDeps, userId: number, path?: string): Promise<string> {
+  const blocked = deps.blocked?.(userId);
+  if (blocked) return blocked;
   const own = path ?? (await deps.pathForUser(userId));
   if (!own) {
     return "CastMate: no stream path yet - run /castmate-regenerate first.";
   }
   const channelId = await deps.channelIdForUser(userId);
+  if (channelId !== undefined && deps.canShareScreen) {
+    const allowed = await deps.canShareScreen(userId, channelId).catch(() => false);
+    if (!allowed) {
+      return "You need the Share Screen permission in this voice channel to stream.";
+    }
+  }
   const result = await deps.manager.startForPath(own, userId, "manual", channelId);
   return result.message;
 }
