@@ -27,6 +27,9 @@ import {
 } from "./commands";
 import { writeIngestConfig } from "./ingest-config";
 import { resolveMediaMtxConfig } from "./platform";
+import { PresenceBook } from "./presence";
+import { buildStartPing, buildStopSummary } from "./notify";
+import { isAllowedByRoles, isRestrictionActive, joinRejection, parseAllowedRoleIds } from "./roles";
 import { listActivePaths } from "./platform";
 import { loadStore } from "./store";
 import { StreamRegistry } from "./stream-registry";
@@ -225,7 +228,7 @@ export function registerActions(ctx: PluginContext<CastMateContract>, actionDeps
 /** The settings every S2 deployment reads (CMATE-015/049). */
 export async function registerSettings(
   ctx: PluginContext<CastMateContract>,
-): Promise<{ maxStreams: () => number; ffmpegPath: () => string }> {
+): Promise<{ maxStreams: () => number; ffmpegPath: () => string; allowedRoleIds: () => string[] }> {
   const settings = await ctx.settings.register([
     {
       key: "maxStreams",
@@ -259,10 +262,19 @@ export async function registerSettings(
         { value: "srt", label: "SRT (unstable networks)" },
       ],
     },
+    {
+      key: "allowedRoleIds",
+      name: "Streams nur für Rollen (role ids, kommagetrennt)",
+      description:
+        "Leer = alle duerfen die Streams sehen. Gesetzt: nur Mitglieder dieser Rollen sehen die Streams, und Nicht-Mitglieder wird der Voice-Join abgewiesen (sofern der Host den onBeforeVoiceJoin-Hook anbietet).",
+      type: "string" as const,
+      defaultValue: "",
+    },
   ]);
   return {
     maxStreams: () => Number(settings.get("maxStreams") ?? DEFAULT_MAX_STREAMS),
     ffmpegPath: () => String(settings.get("ffmpegPath") ?? "ffmpeg"),
+    allowedRoleIds: () => parseAllowedRoleIds(settings.get("allowedRoleIds") ?? ""),
   };
 }
 
@@ -275,11 +287,14 @@ export async function createRuntime(
   options: {
     maxStreams: () => number;
     ffmpegPath: () => string;
+    allowedRoleIds?: () => string[];
     mediaMtx?: MediaMtxConfig;
   },
 ): Promise<CastMateRuntime> {
   const mediaMtx = options.mediaMtx ?? resolveMediaMtxConfig();
   const registry = new StreamRegistry(options.maxStreams);
+  const presence = new PresenceBook();
+  const allowedNow = () => options.allowedRoleIds?.() ?? [];
 
   const channelIdForUser = async (userId: number): Promise<number | undefined> => {
     for (const channel of await ctx.channels.list()) {
@@ -316,6 +331,57 @@ export async function createRuntime(
     ffmpegPath: options.ffmpegPath(),
     maxStreams: options.maxStreams,
     channelIdForUser,
+    presence,
+    channelMembers: (channelId: number): number[] => {
+      try {
+        const state = ctx.voice.getState(channelId) as { users?: Array<{ userId: number }> };
+        return (state.users ?? []).map((u) => u.userId);
+      } catch {
+        // No live voice runtime: nobody is present either.
+        return [];
+      }
+    },
+    notify: {
+      // Live ping only when MediaMTX really reports a publisher, and never for
+      // a stream the role rule hides.
+      onLive: async (entry) => {
+        const streamer = await ctx.users.get(entry.userId);
+        const roles = streamer?.roleIds ?? [];
+        const allowed = allowedNow();
+        if (isRestrictionActive(allowed) && !isAllowedByRoles(roles, allowed)) {
+          ctx.logger.debug(`CastMate: no live ping for ${entry.path}: streamer is not in the allowed roles`);
+          return;
+        }
+        let label = `channel ${entry.channelId}`;
+        try {
+          const channel = await ctx.channels.get(entry.channelId);
+          if (channel) label = `#${channel.name}`;
+        } catch {
+          // Channel name is optional; the ping goes out without it.
+        }
+        await ctx.messages.send(
+          entry.channelId,
+          buildStartPing(streamer?.name ?? `user ${entry.userId}`, label),
+          { previews: false },
+        );
+      },
+      onStopped: async (entry, stats) => {
+        const streamer = await ctx.users.get(entry.userId);
+        const names = await Promise.all(
+          stats.viewerIds.map(async (id) => (await ctx.users.get(id))?.name ?? `user ${id}`),
+        );
+        await ctx.messages.send(
+          entry.channelId,
+          buildStopSummary({
+            streamerName: streamer?.name ?? `user ${entry.userId}`,
+            durationMs: Date.now() - stats.startedAt,
+            peakViewers: stats.peakViewers,
+            viewerNames: names,
+          }),
+          { previews: false },
+        );
+      },
+    },
   };
   const manager = new StreamManager(managerDeps);
 
@@ -338,6 +404,8 @@ export async function createRuntime(
       const { paths, error } = await listActivePaths(mediaMtx);
       return error === undefined && paths.some((p) => p.name === path);
     },
+    roleIds: async (userId) => (await ctx.users.get(userId))?.roleIds ?? [],
+    allowedRoleIds: allowedNow,
   };
 
   const unsubscribers: Array<() => void> = [];
@@ -350,7 +418,42 @@ export async function createRuntime(
         ctx.logger.error(`CastMate: cleanup after runtime close failed: ${String(err)}`);
       });
     }),
+    ctx.events.on("user:joined_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
+      for (const entry of registry.listChannel(channelId)) {
+        presence.addViewer(entry.path, userId, entry.userId);
+      }
+    }),
+    ctx.events.on("user:left_voice", ({ userId, channelId }: { userId: number; channelId: number }) => {
+      for (const entry of registry.listChannel(channelId)) {
+        presence.removeViewer(entry.path, userId);
+      }
+    }),
   );
+
+  // Role restriction also refuses the voice join while a restricted stream is
+  // shown in that channel (when the host offers the hook).
+  const hooks = ctx.hooks as
+    | {
+        onBeforeVoiceJoin?: (handler: (input: {
+          channelId: number;
+          userId: number;
+          movedByModerator: boolean;
+        }) => Promise<{ reject: string } | undefined>) => unknown;
+      }
+    | undefined;
+  if (hooks?.onBeforeVoiceJoin) {
+    hooks.onBeforeVoiceJoin(async ({ channelId, userId, movedByModerator }) => {
+      const allowed = allowedNow();
+      if (!isRestrictionActive(allowed)) return undefined;
+      const user = await ctx.users.get(userId);
+      return joinRejection({
+        allowedRoleIds: allowed,
+        userRoleIds: user?.roleIds ?? [],
+        streamsInChannel: registry.listChannel(channelId).length,
+        movedByModerator,
+      });
+    });
+  }
 
   return { deps: createDeps(ctx), actionDeps, manager, registry, unsubscribers };
 }
@@ -367,6 +470,7 @@ export async function onLoad(ctx: PluginContext<CastMateContract>): Promise<void
   const runtime = await createRuntime(ctx, {
     maxStreams: settings.maxStreams,
     ffmpegPath: settings.ffmpegPath,
+    allowedRoleIds: settings.allowedRoleIds,
   });
   // `/castmate-status` must answer the same truth as the card: a path that is
   // only ingesting is not live. The manager owns that knowledge, so it is

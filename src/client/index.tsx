@@ -45,12 +45,14 @@ export interface StatusSnapshot {
     protocol: string;
     startedAt: number;
     viewers: number;
+    peakViewers?: number;
+    hlsUrl?: string;
   }>;
   mediaMtxReachable: boolean;
   hint?: string;
   /** See StatusSnapshot.voiceReady: channel joined but runtime idle. */
   voiceReady?: boolean;
-  publish?: { rtmp: string; srt: string; path: string };
+  publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
 }
 
 const EMPTY_STATUS: StatusSnapshot = {
@@ -286,7 +288,20 @@ export function StreamsPage() {
               </Badge>
               <Badge icon="👀" tone="muted">
                 {s.viewers} viewer{s.viewers === 1 ? "" : "s"}
+                {typeof s.peakViewers === "number" && s.peakViewers > s.viewers
+                  ? ` · peak ${s.peakViewers}`
+                  : ""}
               </Badge>
+              {s.hlsUrl ? (
+                <a
+                  href={s.hlsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: tokens.accent, fontSize: tokens.fontSm }}
+                >
+                  ▶ HLS öffnen
+                </a>
+              ) : null}
             </span>
           ))}
         />

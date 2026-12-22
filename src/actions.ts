@@ -14,6 +14,8 @@
  */
 
 import { displayPath, rtmpUrl, srtUrl } from "./paths";
+import { isAllowedByRoles } from "./roles";
+import { buildHlsUrl, DEFAULT_HLS_PORT } from "./viewer";
 import type { Logger, StreamManager } from "./stream-manager";
 import type { MediaMtxConfig, StatusSnapshot } from "./types";
 
@@ -43,6 +45,28 @@ export interface ActionDeps {
   isPathReady?: (path: string) => Promise<boolean>;
   /** Plugin logger; optional so tests can omit it. */
   logger?: Logger;
+  /** Role ids of a user, for the role restriction (empty = unrestricted). */
+  roleIds?: (userId: number) => Promise<number[]>;
+  /** `allowedRoleIds` from the settings; empty means everyone may see. */
+  allowedRoleIds?: () => string[];
+}
+
+/** Public HLS base for the viewer: hlsHost over publishHost, default 8888. */
+export function viewerBase(mediaMtx: MediaMtxConfig): { host: string; port: number } {
+  return {
+    host: mediaMtx.hlsHost ?? mediaMtx.publishHost,
+    port: mediaMtx.hlsPort ?? DEFAULT_HLS_PORT,
+  };
+}
+
+/** HLS playlist URL of one path, or undefined instead of throwing. */
+export function hlsUrlFor(mediaMtx: MediaMtxConfig, path: string): string | undefined {
+  const base = viewerBase(mediaMtx);
+  try {
+    return buildHlsUrl({ host: base.host, port: base.port, path });
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -103,20 +127,33 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
       : false;
   const ownState: StatusSnapshot["ownState"] = ownEntry ? "live" : ingest ? "ingest" : "offline";
 
-  const streams = channelId
-    ? await Promise.all(
-        registry.listChannel(channelId).map(async (entry) => ({
-          path: entry.path,
-          userId: entry.userId,
-          displayName: await deps.displayName(entry.userId),
-          protocol: entry.protocol,
-          startedAt: entry.startedAt,
-          // MediaMTX readers count is the real viewer number; the registry
-          // does not track it, so 0 until the next poll fills it.
-          viewers: 0,
-        })),
-      )
-    : [];
+  // Role restriction (from stream-with-friends): visibility hangs on the
+  // viewer, not the streamer. An empty list means everyone sees the streams.
+  const allowed = deps.allowedRoleIds?.() ?? [];
+  const callerRoles = deps.roleIds ? await deps.roleIds(userId) : [];
+  const canSee = isAllowedByRoles(callerRoles, allowed);
+
+  const now = Date.now();
+  const streams =
+    channelId && canSee
+      ? await Promise.all(
+          registry.listChannel(channelId).map(async (entry) => {
+            const stats = deps.manager.presence?.stats(entry.path);
+            return {
+              path: entry.path,
+              userId: entry.userId,
+              displayName: await deps.displayName(entry.userId),
+              protocol: entry.protocol,
+              startedAt: entry.startedAt,
+              // Presence count wins (stream port); 0 until tracked.
+              viewers: stats ? stats.viewers : 0,
+              peakViewers: stats?.peakViewers ?? 0,
+              durationSeconds: Math.max(0, Math.round((now - entry.startedAt) / 1000)),
+              hlsUrl: hlsUrlFor(deps.mediaMtx, entry.path),
+            };
+          }),
+        )
+      : [];
 
   const snapshot: StatusSnapshot = {
     channelId,
@@ -134,6 +171,7 @@ export async function buildStatus(deps: ActionDeps, userId: number): Promise<Sta
       path: displayPath(path),
       rtmp: rtmpUrl(deps.mediaMtx.publishHost, deps.mediaMtx.rtmpPort, path),
       srt: srtUrl(deps.mediaMtx.publishHost, deps.mediaMtx.srtPort, path),
+      hlsUrl: hlsUrlFor(deps.mediaMtx, path),
     };
   }
   if (!channelId) snapshot.hint = "Join a voice channel to stream or watch.";

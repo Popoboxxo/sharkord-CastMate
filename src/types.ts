@@ -47,6 +47,10 @@ export interface MediaMtxConfig {
   publishHost: string;
   rtmpPort: number;
   srtPort: number;
+  /** Optional public HLS host for the viewer (defaults to publishHost). */
+  hlsHost?: string;
+  /** Optional public HLS port for the viewer (defaults to 8888). */
+  hlsPort?: number;
 }
 
 /** A single path as reported by GET /v3/paths/list of MediaMTX. */
@@ -183,6 +187,11 @@ export interface StatusSnapshot {
     protocol: StreamEntry["protocol"];
     startedAt: number;
     viewers: number;
+    /** Peak viewer count since start (presence book). */
+    peakViewers?: number;
+    /** HLS playlist URL for the viewer overlay (MediaMTX HLS port). */
+    hlsUrl?: string;
+    durationSeconds?: number;
   }>;
   /** MediaMTX reachability, never throws. */
   mediaMtxReachable: boolean;
@@ -195,7 +204,7 @@ export interface StatusSnapshot {
    */
   voiceReady: boolean;
   /** Settings the user can copy: the client never sees the secret. */
-  publish?: { rtmp: string; srt: string; path: string };
+  publish?: { rtmp: string; srt: string; path: string; hlsUrl?: string };
 }
 
 export type CastMateActions = {

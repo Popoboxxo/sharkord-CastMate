@@ -34,6 +34,7 @@ import {
   resolveFfprobePath,
   type ProbedVideo,
 } from "./codec-probe";
+import type { PresenceBook, PresenceStats } from "./presence";
 import { StreamRegistry } from "./stream-registry";
 import type { MediaMtxConfig, MediaMtxPath, StreamEntry } from "./types";
 
@@ -201,6 +202,15 @@ export interface StreamManagerDeps {
   maxStreams?: () => number;
   /** The voice channel a user is connected to, from the host's voice state. */
   channelIdForUser?: (userId: number) => Promise<number | undefined>;
+  /** Presence book (stream port): who is really in the channel. */
+  presence?: PresenceBook;
+  /** User ids currently in a voice channel (from the host's voice state). */
+  channelMembers?: (channelId: number) => number[];
+  /** Channel messages on real ingest events (live ping, stop summary). */
+  notify?: {
+    onLive?: (entry: StreamEntry) => void | Promise<void>;
+    onStopped?: (entry: StreamEntry, stats: PresenceStats) => void | Promise<void>;
+  };
 }
 
 /**
@@ -269,6 +279,11 @@ export class StreamManager {
   /** The registry, for actions and pages. */
   get registry(): StreamRegistry {
     return this.deps.registry;
+  }
+
+  /** Presence book (stream port) for viewer counts in the status answer. */
+  get presence(): PresenceBook | undefined {
+    return this.deps.presence;
   }
 
   /**
@@ -452,6 +467,14 @@ export class StreamManager {
       this.info(
         `CastMate: ${trigger} stream started for ${path} in channel ${targetChannel} (stream ${stream.streamId})`,
       );
+      // Presence count starts with the bridge; the streamer never counts.
+      const present = this.deps.channelMembers?.(targetChannel) ?? [];
+      this.deps.presence?.track(path, userId, present, startedAt);
+      try {
+        await this.deps.notify?.onLive?.(updated ?? entry);
+      } catch (err) {
+        this.debug(`CastMate: live ping failed for ${path}: ${describe(err)}`);
+      }
       return {
         ok: true,
         entry: updated ?? entry,
@@ -597,6 +620,9 @@ export class StreamManager {
     const running = this.running.get(path);
     this.running.delete(path);
     const entry = this.deps.registry.remove(path);
+    // Presence stats survive the cleanup: the stop summary is built from them.
+    const presenceStats = this.deps.presence?.stats(path);
+    this.deps.presence?.drop(path);
     if (!running && !entry) return false;
 
     try {
@@ -626,6 +652,19 @@ export class StreamManager {
       this.error(`CastMate: media close failed for ${path}: ${describe(err)}`);
     }
     this.info(`CastMate: stream stopped for ${path} (${reason})`);
+    if (entry) {
+      const stats = presenceStats ?? {
+        viewers: 0,
+        peakViewers: 0,
+        startedAt: entry.startedAt,
+        viewerIds: [],
+      };
+      try {
+        await this.deps.notify?.onStopped?.(entry, stats);
+      } catch (err) {
+        this.debug(`CastMate: stop summary failed for ${path}: ${describe(err)}`);
+      }
+    }
     return true;
   }
 
