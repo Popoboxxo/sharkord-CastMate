@@ -48,6 +48,7 @@ export async function apiGet(config: MediaMtxConfig, apiPath: string): Promise<u
  */
 export interface MediaMtxGlobalConfig {
   authMethod?: string;
+  authHTTPAddress?: string;
   authInternalUsers?: Array<{
     user?: string;
     pass?: string;
@@ -66,6 +67,17 @@ export interface MediaMtxGlobalConfig {
 export function analyzeAuthConfig(config: MediaMtxGlobalConfig): string[] {
   const warnings: string[] = [];
   const method = config.authMethod ?? "internal";
+  if (method === "http") {
+    // The plugin's own hook is the auth authority: per-path secrets verified
+    // against stored hashes, other actions excluded.
+    const address = String(config.authHTTPAddress ?? "");
+    if (!address.includes("/mediamtx-auth")) {
+      warnings.push(
+        `authMethod is "http" but the auth address does not point at the plugin hook (${address || "unset"})`,
+      );
+    }
+    return warnings;
+  }
   if (method !== "internal") {
     warnings.push(
       `authMethod is "${method}" - per-path auth cannot be verified from the plugin`,

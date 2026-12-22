@@ -8,6 +8,7 @@ import { startStream, type ActionDeps } from "../../src/actions";
 import { authQuery, authorizeMediamtx, createMediamtxAuthHandler, streamKeyWithAuth } from "../../src/auth";
 import { startBitrateWatch } from "../../src/bitrate-watch";
 import { installFfmpeg } from "../../src/ffmpeg-install";
+import { analyzeAuthConfig } from "../../src/platform";
 import { issueSecret } from "../../src/registration";
 import { blockStream, getStreamBlock, resetStreamBlocks } from "../../src/stream-blocks";
 import { addStreamLog, clearStreamLog, getStreamLog, MAX_LOG_ENTRIES, resetStreamLogs } from "../../src/stream-log";
@@ -76,6 +77,14 @@ describe("bitrate watch", () => {
     await sleep(40);
     watch2.stop();
     expect(over).toBe(0);
+  });
+});
+
+describe("auth config analysis", () => {
+  it("accepts http auth pointing at the plugin hook and flags anything else", () => {
+    expect(analyzeAuthConfig({ authMethod: "http", authHTTPAddress: "http://h:4991/plugins/sharkord-castmate/mediamtx-auth" })).toEqual([]);
+    expect(analyzeAuthConfig({ authMethod: "http", authHTTPAddress: "http://elsewhere/auth" }).length).toBe(1);
+    expect(analyzeAuthConfig({ authMethod: "internal", authInternalUsers: [{ user: "any", permissions: [{ action: "publish" }] }] }).length).toBe(1);
   });
 });
 

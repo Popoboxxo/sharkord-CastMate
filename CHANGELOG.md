@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.10
+
+### Fixed
+
+- `castmate-status` / UI probe recognised none of the new publish auth: it
+  warned for any `authMethod` other than `internal`. `authMethod: http` is now
+  verified when the auth address points at the plugin hook
+  (`/mediamtx-auth`); anything else still warns.
+
 ## 0.3.9
 
 ### Fixed
