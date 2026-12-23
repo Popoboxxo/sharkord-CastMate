@@ -262,7 +262,44 @@ export interface ProducerLike {
   close: () => void;
   observer: { on: (event: "close", handler: () => void) => void };
   /** mediasoup Producer.getStats(); optional for older mocks. */
-  getStats?: () => Promise<Array<{ bitrate?: number }>>;
+  getStats?: () => Promise<ProducerStats[]>;
+}
+
+/** One mediasoup Producer.getStats() entry (inbound-rtp / outbound-rtp / ...). */
+export interface ProducerStats {
+  type?: string;
+  bitrate?: number;
+  packetCount?: number;
+  byteCount?: number;
+  framesDecoded?: number;
+  score?: number;
+}
+
+/**
+ * Aggregates the video producer's inbound-rtp reports: packets, bytes,
+ * frames decoded and the mediasoup producer score. Returns null when the
+ * producer exposes no getStats (older mocks). A video producer with
+ * packets but 0 framesDecoded is exactly the "audio works, video tile
+ * stays black" failure this diagnostic exists to surface.
+ */
+export async function sampleProducerHealth(
+  producer: ProducerLike | undefined,
+): Promise<{ packets: number; bytes: number; framesDecoded: number; score: number } | null> {
+  const getStats = producer?.getStats;
+  if (typeof getStats !== "function") return null;
+  try {
+    const stats = await getStats.call(producer);
+    const inbound = stats.filter((s) => s.type === "inbound-rtp");
+    if (inbound.length === 0) return null;
+    return {
+      packets: inbound.reduce((sum, s) => sum + (Number(s.packetCount) || 0), 0),
+      bytes: inbound.reduce((sum, s) => sum + (Number(s.byteCount) || 0), 0),
+      framesDecoded: inbound.reduce((sum, s) => sum + (Number(s.framesDecoded) || 0), 0),
+      score: inbound.reduce((sum, s) => sum + (Number(s.score) || 0), 0),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Result of a start attempt: a message for the user, never a throw. */
@@ -278,6 +315,7 @@ interface RunningBridge {
   audio?: ProducerLike;
   stream?: { streamId: number; remove: () => void };
   bitrate?: { stop: () => void };
+  healthTimer?: ReturnType<typeof setTimeout>;
 }
 
 function producerBitrateKbps(producer: ProducerLike | undefined): Promise<number> {
@@ -667,6 +705,29 @@ export class StreamManager {
       }
     });
     // Bitrate ceiling: sampled from the producers, never by re-encoding.
+    // Delayed video-health diagnostic: after ffmpeg should be streaming,
+    // log the video producer's inbound-rtp counters so a black video tile
+    // (audio ok, framesDecoded 0) is visible in the host log instead of
+    // being indistinguishable from a healthy bridge.
+    running.healthTimer = setTimeout(() => {
+      void (async () => {
+        if (this.closed || this.running.get(path) !== running) return;
+        const health = await sampleProducerHealth(running.video);
+        if (!health) {
+          this.debug(`CastMate: video health for ${path}: no inbound-rtp stats yet`);
+          return;
+        }
+        this.debug(
+          `CastMate: video health for ${path}: packets=${health.packets} bytes=${health.bytes} framesDecoded=${health.framesDecoded} score=${health.score}`,
+        );
+        if (health.packets > 0 && health.framesDecoded === 0) {
+          this.error(
+            `CastMate: video producer for ${path} received ${health.packets} packets but decoded 0 frames — check PT/SSRC/codec declaration`,
+          );
+        }
+      })();
+    }, 10_000);
+    (running.healthTimer as { unref?: () => void }).unref?.();
     running.bitrate = startBitrateWatch({
       maxKbps: () => this.deps.maxBitrateKbps?.() ?? 0,
       sample: () => sampleRunningKbps(running),
@@ -686,6 +747,7 @@ export class StreamManager {
     const running = this.running.get(path);
     this.running.delete(path);
     running?.bitrate?.stop();
+    if (running?.healthTimer) clearTimeout(running.healthTimer);
     const entry = this.deps.registry.remove(path);
     // Presence stats survive the cleanup: the stop summary is built from them.
     const presenceStats = this.deps.presence?.stats(path);
