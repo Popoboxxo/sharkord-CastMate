@@ -714,10 +714,12 @@ export class StreamManager {
         if (this.closed || this.running.get(path) !== running) return;
         const health = await sampleProducerHealth(running.video);
         if (!health) {
-          this.debug(`CastMate: video health for ${path}: no inbound-rtp stats yet`);
+          this.info(`CastMate: video health for ${path}: no inbound-rtp stats yet`);
           return;
         }
-        this.debug(
+        // info, not debug: a black video tile must be visible in the host log
+        // without debug verbosity.
+        this.info(
           `CastMate: video health for ${path}: packets=${health.packets} bytes=${health.bytes} framesDecoded=${health.framesDecoded} score=${health.score}`,
         );
         if (health.packets > 0 && health.framesDecoded === 0) {
