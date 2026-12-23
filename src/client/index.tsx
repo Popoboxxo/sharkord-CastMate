@@ -29,6 +29,7 @@ import {
   tokens,
   useSharkordState,
 } from "../ui/kit";
+import { filterStreams } from "./filter";
 
 /** What the server's `status` action answers (mirrors StatusSnapshot). */
 export interface StatusSnapshot {
@@ -281,6 +282,8 @@ export function CastMateCard() {
       <Button
         variant={live ? "danger" : "primary"}
         disabled={!live && channelId === undefined}
+        title={!live && channelId === undefined ? "Join a voice channel first" : actionLabel}
+        ariaLabel={!live && channelId === undefined ? `${actionLabel} (join a voice channel first)` : actionLabel}
         onClick={() => void primary()}
       >
         {actionLabel}
@@ -292,6 +295,8 @@ export function CastMateCard() {
 /** pages: the Streams overview - who streams where, viewer count. */
 export function StreamsPage() {
   const [status, refresh] = useStatus(4000);
+  const [filter, setFilter] = useState("");
+  const visibleStreams = filterStreams(status.streams, filter);
   return (
     <div style={{ padding: "16px", color: tokens.text }}>
       <div style={{ display: "flex", alignItems: "center", gap: tokens.gap, marginBottom: "12px" }}>
@@ -299,18 +304,27 @@ export function StreamsPage() {
         <Badge icon="👥" tone={status.streams.length > 0 ? "live" : "muted"}>
           {status.streams.length}/{status.maxStreams}
         </Badge>
-        <Button variant="ghost" onClick={refresh}>
+        <Button variant="ghost" onClick={refresh} title="Reload the stream list" ariaLabel="Reload the stream list">
           Refresh
         </Button>
       </div>
       {status.channelId === undefined ? (
         <p style={{ color: tokens.textMuted, fontSize: tokens.fontSm }}>
-          Join a voice channel to see its streams.
+          Join a voice channel to see its streams. The list stays empty until a voice channel is joined.
         </p>
       ) : (
-        <List
-          empty="Nobody is streaming in this channel yet."
-          items={status.streams.map((s) => (
+        <>
+          <input
+            type="text"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            placeholder="Filter streams by name, path or protocol…"
+            aria-label="Filter streams"
+            style={{ marginBottom: "12px", padding: "6px 10px", borderRadius: tokens.radiusButton, border: `1px solid ${tokens.border}`, background: "none", color: tokens.text, width: "100%", boxSizing: "border-box" }}
+          />
+          <List
+            empty={filter ? "No streams match the filter." : "Nobody is streaming in this channel yet."}
+            items={visibleStreams.map((s) => (
             <span key={s.path} style={{ display: "flex", alignItems: "center", gap: tokens.gap }}>
               <StatusDot color={tokens.live} pulse />
               <strong>{s.displayName}</strong>
@@ -337,6 +351,7 @@ export function StreamsPage() {
             </span>
           ))}
         />
+        </>
       )}
     </div>
   );
