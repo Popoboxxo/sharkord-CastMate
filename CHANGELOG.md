@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.15] - 2026-12-23
+
+### Added
+
+- Producer-Video-Diagnose: `sampleProducerHealth` aggregiert `inbound-rtp` (packets/bytes/framesDecoded/score); 10-s-Diagnose auf `info`-Ebene, Fehler wenn `packets > 0` aber `framesDecoded === 0`.
+
 ## [0.3.14] - 2026-12-23
 
 ### Added
